@@ -341,7 +341,6 @@ class DesignerWindow(tk.Tk):
         for child in self.screen_tabs_container.winfo_children():
             child.destroy()
 
-        self.screen_tab_rows = []
         self.active_screen_path = []
         roots = [
             screen for screen in self.project.screens
@@ -349,39 +348,36 @@ class DesignerWindow(tk.Tk):
         ]
         root_row = tk.Frame(self.screen_tabs_container, bg="#111827")
         root_row.pack(fill="x")
-        root_tabs = ttk.Notebook(root_row)
-        root_tabs.pack(side="left", fill="x", expand=True)
-        root_tab_screens: dict[str, str] = {}
-        for screen in roots:
-            root_tabs.add(ttk.Frame(root_tabs), text=screen.get("name", "Untitled"))
-            root_tab_screens[root_tabs.tabs()[-1]] = screen["screen_id"]
-
         selected_root_id = self.screen_selection.get(None)
         root_ids = {screen["screen_id"] for screen in roots}
         if selected_root_id not in root_ids and roots:
             selected_root_id = roots[0]["screen_id"]
+        for screen in roots:
+            selected = screen["screen_id"] == selected_root_id
+            tk.Button(
+                root_row,
+                text=screen.get("name", "Untitled"),
+                bg="#334155" if selected else "#1f2937",
+                fg="#f8fafc" if selected else "#94a3b8",
+                activebackground="#334155",
+                activeforeground="#ffffff",
+                relief="flat",
+                padx=12,
+                pady=6,
+                command=lambda screen_id=screen["screen_id"]:
+                self._select_screen(None, screen_id),
+            ).pack(side="left", padx=(2, 0), pady=2)
         if selected_root_id is not None:
-            selected_tab = next(
-                tab_id for tab_id, screen_id in root_tab_screens.items()
-                if screen_id == selected_root_id
-            )
-            root_tabs.select(selected_tab)
             self.screen_selection[None] = selected_root_id
             active = next(screen for screen in roots if screen["screen_id"] == selected_root_id)
             self.active_screen_id = selected_root_id
             self.active_screen = active.get("name", "Untitled")
             self.active_screen_path.append(selected_root_id)
-        root_tabs.bind(
-            "<<NotebookTabChanged>>",
-            lambda event, mapping=root_tab_screens:
-            self._screen_tab_changed(event, None, mapping),
-        )
         ttk.Button(
             root_row,
             text="+ Main Tab",
             command=lambda: self._add_screen_tab(None, 0),
         ).pack(side="right", padx=(6, 2), pady=2)
-        self.screen_tab_rows.append(root_tabs)
 
         parent_id = selected_root_id
         depth = 1
@@ -410,7 +406,7 @@ class DesignerWindow(tk.Tk):
                     padx=12,
                     pady=6,
                     command=lambda owner_id=parent_id, child_id=screen["screen_id"]:
-                    self._select_child_screen(owner_id, child_id),
+                    self._select_screen(owner_id, child_id),
                 ).pack(side="left", padx=(2, 0), pady=2)
             ttk.Button(
                 row,
@@ -429,22 +425,7 @@ class DesignerWindow(tk.Tk):
             parent_id = selected_child_id
             depth += 1
 
-    def _screen_tab_changed(
-        self,
-        event: tk.Event,
-        parent_id: str | None,
-        tab_screens: dict[str, str],
-    ) -> None:
-        screen_id = tab_screens.get(event.widget.select())
-        if screen_id is None:
-            return
-        if self.screen_selection.get(parent_id) == screen_id:
-            return
-        self.screen_selection[parent_id] = screen_id
-        self.selected_id = None
-        self._refresh_all()
-
-    def _select_child_screen(self, parent_id: str, screen_id: str) -> None:
+    def _select_screen(self, parent_id: str | None, screen_id: str) -> None:
         screen = next(
             (item for item in self.project.screens
              if isinstance(item, dict)
@@ -453,6 +434,8 @@ class DesignerWindow(tk.Tk):
             None,
         )
         if screen is None:
+            return
+        if self.screen_selection.get(parent_id) == screen_id:
             return
         self.screen_selection[parent_id] = screen_id
         self.selected_id = None

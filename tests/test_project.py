@@ -87,22 +87,16 @@ class ProjectTests(unittest.TestCase):
             (0, 0),
         )
 
-    def test_unchanged_root_tab_event_does_not_rebuild_the_designer(self):
-        class FakeNotebook:
-            def select(self):
-                return "selected-tab"
-
+    def test_selecting_current_tab_does_not_rebuild_the_designer(self):
         window = DesignerWindow.__new__(DesignerWindow)
+        main = {"screen_id": "main-screen", "parent_id": None}
+        window.project = SimpleNamespace(screens=[main])
         window.screen_selection = {None: "main-screen"}
         window.selected_id = "gauge"
         refresh_calls = []
         window._refresh_all = lambda: refresh_calls.append(True)
 
-        window._screen_tab_changed(
-            SimpleNamespace(widget=FakeNotebook()),
-            None,
-            {"selected-tab": "main-screen"},
-        )
+        window._select_screen(None, "main-screen")
 
         self.assertEqual(refresh_calls, [])
         self.assertEqual(window.selected_id, "gauge")
@@ -297,33 +291,6 @@ class ProjectTests(unittest.TestCase):
             def winfo_children(self):
                 return list(self.children)
 
-        class FakeNotebook(FakeWidget):
-            def __init__(self, parent=None, **kwargs):
-                super().__init__(parent, **kwargs)
-                self.entries = []
-                self.current = None
-                self.callback = None
-
-            def add(self, child, text):
-                tab_id = f"tab-{len(self.entries)}"
-                self.entries.append((tab_id, child, text))
-                if self.current is None:
-                    self.current = tab_id
-
-            def tabs(self):
-                return tuple(entry[0] for entry in self.entries)
-
-            def select(self, tab_id=None):
-                if tab_id is not None:
-                    self.current = tab_id
-                return self.current or ""
-
-            def bind(self, event_name, callback):
-                self.callback = callback
-
-            def tab(self, tab_id, option):
-                return next(entry[2] for entry in self.entries if entry[0] == tab_id)
-
         class FakeButton(FakeWidget):
             pass
 
@@ -345,21 +312,8 @@ class ProjectTests(unittest.TestCase):
                 if isinstance(child, FakeButton) and child.kwargs.get("text") == text
             )
 
-        def select_root(screen_id):
-            notebook = window.screen_tab_rows[0]
-            tab_id = next(
-                tab_id for tab_id in notebook.tabs()
-                if notebook.tab(tab_id, "text")
-                == next(screen["name"] for screen in project.screens
-                        if screen["screen_id"] == screen_id)
-            )
-            notebook.select(tab_id)
-            notebook.callback(SimpleNamespace(widget=notebook))
-
         with patch("designer.designer_window.tk.Frame", FakeWidget), \
              patch("designer.designer_window.tk.Button", FakeButton), \
-             patch("designer.designer_window.ttk.Frame", FakeWidget), \
-             patch("designer.designer_window.ttk.Notebook", FakeNotebook), \
              patch("designer.designer_window.ttk.Button", FakeButton):
             window._refresh_screen_tabs()
             self.assertEqual(window.active_screen_id, main_one["screen_id"])
@@ -371,7 +325,8 @@ class ProjectTests(unittest.TestCase):
             find_button(subsubtabs_row, "Sub-subtab 2").kwargs["command"]()
             self.assertEqual(window.active_screen_id, subsub_two["screen_id"])
 
-            select_root(main_two["screen_id"])
+            root_row = window.screen_tabs_container.children[0]
+            find_button(root_row, "Main Tab 2").kwargs["command"]()
             self.assertEqual(window.active_screen_id, main_two["screen_id"])
             subtabs_row = window.screen_tabs_container.children[1]
             find_button(subtabs_row, "+ Subtab").kwargs["command"]()
@@ -379,7 +334,8 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(added["parent_id"], main_two["screen_id"])
             self.assertEqual(window.active_screen_id, added["screen_id"])
 
-            select_root(main_one["screen_id"])
+            root_row = window.screen_tabs_container.children[0]
+            find_button(root_row, "Main Tab 1").kwargs["command"]()
             self.assertEqual(window.active_screen_id, subsub_two["screen_id"])
             self.assertEqual(
                 window.active_screen_path,
@@ -410,32 +366,6 @@ class ProjectTests(unittest.TestCase):
             def winfo_children(self):
                 return list(self.children)
 
-        class FakeNotebook(FakeWidget):
-            def __init__(self, parent=None, **kwargs):
-                super().__init__(parent, **kwargs)
-                self.entries = []
-                self.current = None
-
-            def add(self, child, text):
-                tab_id = f"tab-{len(self.entries)}"
-                self.entries.append((tab_id, child, text))
-                if self.current is None:
-                    self.current = tab_id
-
-            def tabs(self):
-                return tuple(entry[0] for entry in self.entries)
-
-            def select(self, tab_id=None):
-                if tab_id is not None:
-                    self.current = tab_id
-                return self.current or ""
-
-            def bind(self, event_name, callback):
-                pass
-
-            def tab(self, tab_id, option):
-                return next(entry[2] for entry in self.entries if entry[0] == tab_id)
-
         class FakeButton(FakeWidget):
             pass
 
@@ -458,7 +388,6 @@ class ProjectTests(unittest.TestCase):
         with patch("designer.designer_window.tk.Frame", FakeWidget), \
              patch("designer.designer_window.tk.Button", FakeButton), \
              patch("designer.designer_window.ttk.Frame", FakeWidget), \
-             patch("designer.designer_window.ttk.Notebook", FakeNotebook), \
              patch("designer.designer_window.ttk.Button", FakeButton):
             window._refresh_screen_tabs()
             self.assertEqual(window.active_screen_id, subsubtab["screen_id"])
