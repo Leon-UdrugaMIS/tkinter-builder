@@ -70,6 +70,11 @@ xvfb-run -a python3 main.py
 Xvfb is only for testing or headless automation. It does not provide a real
 operator workstation.
 
+If `python3 main.py` reports that Tkinter needs a graphical display, the
+workspace has no active desktop session. Run the application from a local
+desktop or remote desktop session for interactive use; use Xvfb only for
+automated smoke tests.
+
 ## 4. macOS setup
 
 Install Python from the official Python distribution or a package manager.

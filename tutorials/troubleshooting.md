@@ -24,6 +24,10 @@ xvfb-run -a python main.py
 
 On headless CI, prefer unit tests over interactive launch.
 
+If the process stays running but no window appears on Windows, check Alt+Tab
+and the taskbar for a window on another monitor. Tkinter Studio now clamps a
+restored window position to the current screen on startup.
+
 ## Project cannot load
 
 1. Validate JSON syntax.

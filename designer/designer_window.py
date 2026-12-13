@@ -25,6 +25,20 @@ PALETTE = [
 ]
 
 
+def clamp_window_position(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    screen_width: int,
+    screen_height: int,
+) -> tuple[int, int]:
+    return (
+        min(max(x, 0), max(0, screen_width - width)),
+        min(max(y, 0), max(0, screen_height - height)),
+    )
+
+
 class DesignerWindow(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
@@ -68,6 +82,20 @@ class DesignerWindow(tk.Tk):
         self._refresh_all()
         if hasattr(self, "layout_profile"):
             self.layout_profile.bind("<<ComboboxSelected>>", self._layout_profile_changed)
+        self._ensure_window_visible()
+
+    def _ensure_window_visible(self) -> None:
+        self.update_idletasks()
+        x, y = clamp_window_position(
+            self.winfo_x(),
+            self.winfo_y(),
+            self.winfo_width(),
+            self.winfo_height(),
+            self.winfo_screenwidth(),
+            self.winfo_screenheight(),
+        )
+        if (x, y) != (self.winfo_x(), self.winfo_y()):
+            self.geometry(f"+{x}+{y}")
 
     def _configure_styles(self) -> None:
         style = ttk.Style(self)

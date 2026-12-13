@@ -56,8 +56,10 @@ from core.optional_io_adapters import SerialAdapter, ModbusTcpAdapter
 import threading
 import http.server
 import json
+import tkinter as tk
+import main as studio_main
 from designer.layout_engine import LayoutConfig, resolve_position, grid_layout
-from designer.designer_window import DesignerWindow
+from designer.designer_window import DesignerWindow, clamp_window_position
 from components.component_events import ComponentEvent
 from core.cli import run as run_cli
 from contextlib import redirect_stdout, redirect_stderr
@@ -71,6 +73,41 @@ from core.test_engine import TestEngine, TestCase
 
 
 class ProjectTests(unittest.TestCase):
+    def test_clamp_saved_window_position_to_current_screen(self):
+        self.assertEqual(
+            clamp_window_position(-1800, 250, 1200, 800, 1920, 1080),
+            (0, 250),
+        )
+        self.assertEqual(
+            clamp_window_position(3500, -900, 1200, 800, 1920, 1080),
+            (720, 0),
+        )
+        self.assertEqual(
+            clamp_window_position(10, 20, 2000, 1200, 1920, 1080),
+            (0, 0),
+        )
+
+    def test_main_reports_missing_graphical_display_clearly(self):
+        error = StringIO()
+        with patch.object(
+            studio_main,
+            "DesignerWindow",
+            side_effect=tk.TclError("no display name and no $DISPLAY environment variable"),
+        ), redirect_stderr(error):
+            with self.assertRaises(SystemExit) as raised:
+                studio_main.main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("needs a graphical display", error.getvalue())
+
+    def test_main_does_not_mask_other_tk_errors(self):
+        with patch.object(
+            studio_main,
+            "DesignerWindow",
+            side_effect=tk.TclError("bad window configuration"),
+        ):
+            with self.assertRaisesRegex(tk.TclError, "bad window configuration"):
+                studio_main.main()
+
     def test_cli_validate_and_inspect(self):
         with tempfile.TemporaryDirectory() as directory:
             project_path = Path(directory) / "valid.tksp"
