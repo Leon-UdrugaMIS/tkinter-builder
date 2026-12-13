@@ -22,5 +22,12 @@ def migrate_project(data: dict[str, Any]) -> dict[str, Any]:
         migrated.setdefault("bindings", [])
         migrated.setdefault("alarms", [])
         migrated.setdefault("workflows", [])
+        migrated.setdefault("layout_profiles", {
+            "Compact": {"width": 800, "height": 600},
+            "Tablet": {"width": 1024, "height": 768},
+            "Desktop": {"width": 1440, "height": 900},
+            "Large": {"width": 1920, "height": 1080},
+        })
+        migrated.setdefault("events", [])
     migrated["schema_version"] = CURRENT_SCHEMA
     return migrated

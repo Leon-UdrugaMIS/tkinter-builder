@@ -1,0 +1,24 @@
+{
+  "name": "Multi-Station HMI",
+  "width": 1200,
+  "height": 720,
+  "components": [
+    {"id": "main-header", "type": "Panel", "name": "Station Header", "x": 30, "y": 20, "w": 1140, "h": 72,
+     "props": {"bg": "#1e293b", "outline": "#334155", "text": "OPERATOR STATION"}},
+    {"id": "motor", "type": "Motor", "name": "Pump P-101", "x": 70, "y": 150, "w": 180, "h": 150,
+     "props": {"text": "PUMP P-101", "state": true, "on_color": "#22c55e"}},
+    {"id": "temperature", "type": "Gauge", "name": "Temperature", "x": 300, "y": 150, "w": 220, "h": 200,
+     "props": {"text": "TEMPERATURE", "value": 73, "unit": "°C", "min": 0, "max": 100}},
+    {"id": "alarm", "type": "Annunciator", "name": "Alarm Summary", "x": 70, "y": 390, "w": 450, "h": 54,
+     "props": {"text": "1 ACTIVE ALARM", "active": true, "priority": "High"}}
+  ],
+  "tags": {
+    "plant.p101.running": true,
+    "plant.temperature": 73.4,
+    "plant.active_alarm_count": 1
+  },
+  "screens": [
+    {"name": "Main Screen", "components": ["main-header", "motor", "temperature"]},
+    {"name": "Alarm Screen", "components": ["main-header", "alarm"]}
+  ]
+}

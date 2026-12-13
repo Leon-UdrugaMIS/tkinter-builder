@@ -134,6 +134,13 @@ class Project:
         self.workflows = [
             {"workflow_id": "startup", "name": "Runtime Startup", "enabled": True, "nodes": []}
         ]
+        self.layout_profiles = {
+            "Compact": {"width": 800, "height": 600},
+            "Tablet": {"width": 1024, "height": 768},
+            "Desktop": {"width": 1440, "height": 900},
+            "Large": {"width": 1920, "height": 1080},
+        }
+        self.events = []
 
     def snapshot(self) -> dict[str, Any]:
         return copy.deepcopy({
@@ -147,6 +154,8 @@ class Project:
             "bindings": self.bindings,
             "alarms": self.alarms,
             "workflows": self.workflows,
+            "layout_profiles": self.layout_profiles,
+            "events": self.events,
         })
 
     def restore(self, data: dict[str, Any]) -> None:
@@ -160,6 +169,13 @@ class Project:
         self.bindings = copy.deepcopy(data.get("bindings", []))
         self.alarms = copy.deepcopy(data.get("alarms", []))
         self.workflows = copy.deepcopy(data.get("workflows", []))
+        self.layout_profiles = copy.deepcopy(data.get("layout_profiles", {
+            "Compact": {"width": 800, "height": 600},
+            "Tablet": {"width": 1024, "height": 768},
+            "Desktop": {"width": 1440, "height": 900},
+            "Large": {"width": 1920, "height": 1080},
+        }))
+        self.events = copy.deepcopy(data.get("events", []))
 
     def add_screen(self, name: str) -> dict[str, Any]:
         screen = {"name": name, "components": []}

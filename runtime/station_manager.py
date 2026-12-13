@@ -15,10 +15,15 @@ class Station:
     kiosk: bool = False
     permissions: set[str] = None
     enabled: bool = True
+    kiosk_mode: str = "standard"
+    layout_profile: str = "Desktop"
+    screen_permissions: set[str] = None
 
     def __post_init__(self) -> None:
         if self.permissions is None:
             self.permissions = set()
+        if self.screen_permissions is None:
+            self.screen_permissions = set()
 
 
 class StationManager:

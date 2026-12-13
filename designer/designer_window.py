@@ -63,6 +63,8 @@ class DesignerWindow(tk.Tk):
         self._build_layout()
         self._record_initial_state()
         self._refresh_all()
+        if hasattr(self, "layout_profile"):
+            self.layout_profile.bind("<<ComboboxSelected>>", self._layout_profile_changed)
 
     def _configure_styles(self) -> None:
         style = ttk.Style(self)
@@ -83,7 +85,9 @@ class DesignerWindow(tk.Tk):
         menus = {
             "File": [("New Project", self.new_project), ("Open Project...", self.open_project),
                      ("Save Project", self.save_project), ("Save Project As...", self.save_project_as),
-                     ("Export Runtime...", self.export_runtime)],
+                     ("Export Runtime...", self.export_runtime),
+                     ("Create Backup...", self.create_project_backup),
+                     ("Create Deployment Archive...", self.create_deployment_archive)],
             "Edit": [("Undo", self.undo), ("Redo", self.redo), ("Duplicate", self.duplicate_selected),
                      ("Delete", self.delete_selected)],
             "View": [("Toggle Grid", self.toggle_grid), ("Zoom In", lambda: self.set_zoom(0.1)),
@@ -209,6 +213,13 @@ class DesignerWindow(tk.Tk):
             tk.Label(canvas_bar, text=label, bg="#090e18",
                      fg="#60a5fa" if label == "DESIGN" else "#64748b",
                      font=("Segoe UI", 8, "bold"), padx=12).pack(side="left", pady=8)
+        ttk.Label(canvas_bar, text="Profile:", background="#090e18",
+                  foreground="#64748b").pack(side="right", padx=(0, 4), pady=6)
+        self.layout_profile = ttk.Combobox(canvas_bar,
+                                           values=("Compact", "Tablet", "Desktop", "Large"),
+                                           state="readonly", width=10)
+        self.layout_profile.set("Desktop")
+        self.layout_profile.pack(side="right", padx=(0, 12), pady=6)
 
         viewport = tk.Frame(parent, bg="#090e18")
         viewport.pack(fill="both", expand=True)
@@ -234,13 +245,46 @@ class DesignerWindow(tk.Tk):
         notebook.pack(fill="both", expand=True)
         properties = ttk.Frame(notebook)
         notebook.add(properties, text="Properties")
-        notebook.add(ttk.Frame(notebook), text="Events")
-        notebook.add(ttk.Frame(notebook), text="Bindings")
+        events = ttk.Frame(notebook)
+        notebook.add(events, text="Events")
+        bindings = ttk.Frame(notebook)
+        notebook.add(bindings, text="Bindings")
 
         tk.Label(properties, text="GENERAL", bg="#111827", fg="#64748b",
                  font=("Segoe UI", 9, "bold"), anchor="w", padx=10).pack(fill="x", pady=(8, 2))
         self.inspector = tk.Frame(properties, bg="#111827")
         self.inspector.pack(fill="x")
+
+        tk.Label(events, text="COMPONENT EVENT", bg="#111827", fg="#64748b",
+                 font=("Segoe UI", 9, "bold"), anchor="w", padx=10).pack(fill="x", pady=(8, 4))
+        event_names = [
+            "Click", "Double Click", "Change", "Submit", "Focus", "Blur",
+            "Enter", "Leave", "Right Click", "Keyboard Shortcut", "Timer",
+            "Tag Changed", "Alarm Activated", "Screen Opened", "Custom",
+        ]
+        self.event_name = ttk.Combobox(events, values=event_names, state="readonly",
+                                       style="Dark.TCombobox")
+        self.event_name.set("Click")
+        self.event_name.pack(fill="x", padx=10, pady=4)
+        tk.Label(events, text="BACKEND FUNCTION", bg="#111827", fg="#64748b",
+                 anchor="w", padx=10).pack(fill="x", pady=(8, 2))
+        self.event_function = ttk.Entry(events, style="Dark.TEntry")
+        self.event_function.pack(fill="x", padx=10, pady=4)
+        ttk.Button(events, text="Assign Event", style="Tool.TButton",
+                   command=self.assign_selected_event).pack(fill="x", padx=10, pady=8)
+
+        tk.Label(bindings, text="PROPERTY", bg="#111827", fg="#64748b",
+                 anchor="w", padx=10).pack(fill="x", pady=(8, 2))
+        self.binding_property = ttk.Combobox(bindings, values=("value", "text", "state", "visible", "enabled"),
+                                             state="readonly", style="Dark.TCombobox")
+        self.binding_property.set("value")
+        self.binding_property.pack(fill="x", padx=10, pady=4)
+        tk.Label(bindings, text="TAG", bg="#111827", fg="#64748b",
+                 anchor="w", padx=10).pack(fill="x", pady=(8, 2))
+        self.binding_tag = ttk.Entry(bindings, style="Dark.TEntry")
+        self.binding_tag.pack(fill="x", padx=10, pady=4)
+        ttk.Button(bindings, text="Assign Binding", style="Tool.TButton",
+                   command=self.assign_selected_binding).pack(fill="x", padx=10, pady=8)
 
     def _record_initial_state(self) -> None:
         self.undo_stack = []
@@ -369,13 +413,18 @@ class DesignerWindow(tk.Tk):
 
         behavior = tk.Frame(self.inspector, bg="#111827")
         behavior.pack(fill="x", padx=10, pady=10)
-        for label, key in [("Enabled", "enabled"), ("Visible", "visible"), ("Locked", "locked")]:
+        behavior_keys = [
+            ("Enabled", "enabled"), ("Visible", "visible"), ("Locked", "locked"),
+            ("Clickable", "clickable"), ("Focusable", "focusable"),
+            ("Read only", "read_only"), ("Double click", "double_clickable"),
+        ]
+        for index, (label, key) in enumerate(behavior_keys):
             var = tk.BooleanVar(value=component["props"].get(key, True))
             cb = tk.Checkbutton(behavior, text=label, variable=var, bg="#111827", fg="#cbd5e1",
                                 selectcolor="#1f2937", activebackground="#111827",
                                 activeforeground="#ffffff", command=lambda k=key, v=var, c=component:
                                 self._set_prop(k, v.get(), c))
-            cb.pack(side="left", padx=(0, 8))
+            cb.grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 12), pady=3)
 
     def _apply_property(self, value: str, key: str, component: dict) -> None:
         self._snapshot_before_change()
@@ -930,6 +979,66 @@ class DesignerWindow(tk.Tk):
                            "Watchdog: OK\n")
         text.configure(state="disabled")
 
+    def _layout_profile_changed(self, event=None) -> None:
+        name = self.layout_profile.get()
+        profile = getattr(self.project, "layout_profiles", {}).get(name)
+        if not profile:
+            return
+        self.project.width = int(profile["width"])
+        self.project.height = int(profile["height"])
+        self._draw_canvas()
+        self.log_status(f"Responsive profile: {name}")
+
+    def assign_selected_event(self) -> None:
+        component = self._get_selected()
+        if component is None:
+            self.log_status("Select a component before assigning an event")
+            return
+        assignment = {
+            "component_id": component["id"],
+            "event_name": self.event_name.get(),
+            "function_name": self.event_function.get().strip(),
+        }
+        if not assignment["function_name"]:
+            self.log_status("Enter a backend function name")
+            return
+        self._snapshot_before_change()
+        self.project.events = [
+            item for item in getattr(self.project, "events", [])
+            if not (item.get("component_id") == component["id"]
+                    and item.get("event_name") == assignment["event_name"])
+        ]
+        self.project.events.append(assignment)
+        self.log_status(
+            f"{assignment['event_name']} assigned to {assignment['function_name']}"
+        )
+
+    def assign_selected_binding(self) -> None:
+        component = self._get_selected()
+        if component is None:
+            self.log_status("Select a component before assigning a binding")
+            return
+        tag_id = self.binding_tag.get().strip()
+        if not tag_id:
+            self.log_status("Enter a tag ID")
+            return
+        binding = {
+            "component_id": component["id"],
+            "property_name": self.binding_property.get(),
+            "tag_id": tag_id,
+            "read_only": True,
+            "update_rate": 0.1,
+            "deadband": 0.0,
+        }
+        self._snapshot_before_change()
+        self.project.bindings = [
+            item for item in getattr(self.project, "bindings", [])
+            if not (item.get("component_id") == component["id"]
+                    and item.get("property_name") == binding["property_name"])
+        ]
+        self.project.bindings.append(binding)
+        self.log_status(f"Bound {binding['property_name']} to {tag_id}")
+
     def log_status(self, message: str = "Runtime stopped") -> None:
         if hasattr(self, "console"):
             self.console.insert("end", f"\n[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {message}")
@@ -949,3 +1058,22 @@ class DesignerWindow(tk.Tk):
             "zoom": self.zoom,
         })
         self.destroy()
+
+    def create_project_backup(self) -> None:
+        if not getattr(self, "_project_path", None):
+            messagebox.showinfo("Backup", "Save the project before creating a backup.")
+            return
+        from core.backup_restore import create_backup
+        backup = create_backup(self._project_path, Path(self._project_path).parent / "backups")
+        self.log_status(f"Backup created: {backup}")
+
+    def create_deployment_archive(self) -> None:
+        path = filedialog.asksaveasfilename(
+            defaultextension=".tar.gz",
+            filetypes=[("Deployment archive", "*.tar.gz")],
+        )
+        if not path:
+            return
+        from core.project_packager import create_deployment_archive
+        archive = create_deployment_archive(self.project, path)
+        self.log_status(f"Deployment archive created: {archive}")

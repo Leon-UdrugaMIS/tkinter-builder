@@ -102,5 +102,6 @@ if __name__ == "__main__":
 
 def export_runtime(project: Project, path: str | Path) -> Path:
     output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(render_runtime(project), encoding="utf-8")
     return output

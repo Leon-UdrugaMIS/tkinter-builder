@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import time
 from core.protocol_adapter import ConnectionInfo, ProtocolAdapter
+from core.retry_policy import RetryPolicy
 
 
 class ConnectionManager:
-    def __init__(self) -> None:
+    def __init__(self, retry_attempts: int = 3) -> None:
         self.adapters: dict[str, ProtocolAdapter] = {}
         self.stats: dict[str, dict[str, object]] = {}
+        self.retry_policy = RetryPolicy(retry_attempts)
 
     def register(self, adapter: ProtocolAdapter) -> None:
         info = adapter.connection
@@ -47,7 +49,7 @@ class ConnectionManager:
     def read(self, name: str, address: str):
         adapter = self.adapters[name]
         try:
-            value = adapter.read(address)
+            value = self.retry_policy.run(lambda: adapter.read(address))
             self.stats[name]["message_count"] = int(self.stats[name]["message_count"]) + 1
             self.stats[name]["last_success"] = time.time()
             return value

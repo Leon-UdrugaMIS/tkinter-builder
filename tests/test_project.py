@@ -1,4 +1,6 @@
 import json
+import tarfile
+from core.plugin_registry import PluginRegistry
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +37,9 @@ from security.permission_engine import PermissionEngine
 from core.recent_projects import RecentProjects
 from core.application import Application
 from core.project_packager import package_project
+from core.project_packager import create_deployment_archive
+from runtime.display_manager import DisplayManager, Monitor
+from runtime.display_wall import DisplayWall, WallPanel
 from data.data_history import DataHistory
 from core.tag_simulator import TagSimulator
 from runtime.runtime_watchdog import RuntimeWatchdog
@@ -43,6 +48,18 @@ from data.history_export import export_history
 from diagnostics.performance_monitor import PerformanceMonitor
 from diagnostics.event_journal import EventJournal
 from diagnostics.maintenance import MaintenanceManager, MaintenancePlan
+from core.retry_policy import RetryPolicy
+from core.http_adapter import HttpAdapter
+from core.mqtt_adapter import LocalMqttBroker, MqttAdapter
+from core.optional_io_adapters import SerialAdapter, ModbusTcpAdapter
+import threading
+import http.server
+import json
+from designer.layout_engine import LayoutConfig, resolve_position, grid_layout
+from components.component_events import ComponentEvent
+from core.cli import run as run_cli
+from contextlib import redirect_stdout, redirect_stderr
+from io import StringIO
 from core.checksum import file_checksum, write_checksum_manifest, verify_checksum_manifest
 from core.backup_restore import create_backup, restore_backup
 from core.deployment import DeploymentManager
@@ -50,6 +67,149 @@ from core.test_engine import TestEngine, TestCase
 
 
 class ProjectTests(unittest.TestCase):
+    def test_cli_validate_and_inspect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project_path = Path(directory) / "valid.tksp"
+            Project().save(project_path)
+            output = StringIO()
+            with redirect_stdout(output):
+                result = run_cli(["validate", str(project_path)])
+            self.assertEqual(result, 0)
+            self.assertIn("Valid:", output.getvalue())
+
+            output = StringIO()
+            with redirect_stdout(output):
+                result = run_cli(["inspect", str(project_path)])
+            self.assertEqual(result, 0)
+            self.assertIn('"schema_version"', output.getvalue())
+
+    def test_cli_rejects_missing_and_invalid_project(self):
+        errors = StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.tksp"
+            with redirect_stderr(errors):
+                result = run_cli(["validate", str(missing)])
+            self.assertEqual(result, 2)
+            self.assertIn("ERROR:", errors.getvalue())
+
+            invalid_project = Project()
+            invalid_project.components[0]["x"] = invalid_project.width
+            project_path = Path(directory) / "invalid.tksp"
+            invalid_project.save(project_path)
+            with redirect_stderr(errors):
+                result = run_cli(["validate", str(project_path)])
+            self.assertEqual(result, 1)
+            self.assertIn("outside the canvas", errors.getvalue())
+
+    def test_project_validator_reports_malformed_components(self):
+        project = Project()
+        project.components = [None]
+        self.assertIn("Component 1 must be an object", validate_project(project))
+
+    def test_cli_package_and_verify(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project_file = root / "example.tksp"
+            Project().save(project_file)
+            package = root / "package"
+            runtime = root / "dist" / "application.py"
+            with redirect_stdout(StringIO()):
+                self.assertEqual(run_cli(["export", str(project_file), "-o", str(runtime)]), 0)
+                self.assertEqual(run_cli(["package", str(project_file), "-o", str(package)]), 0)
+                self.assertEqual(run_cli(["verify-package", str(package)]), 0)
+                self.assertEqual(run_cli(["archive", str(project_file), "-o",
+                                          str(root / "package.tar.gz")]), 0)
+            compile(runtime.read_text(encoding="utf-8"), str(runtime), "exec")
+            self.assertTrue((root / "package.tar.gz").is_file())
+
+    def test_binding_assignment_shape_persists(self):
+        project = Project()
+        project.bindings.append({
+            "component_id": "gauge",
+            "property_name": "value",
+            "tag_id": "plant.temperature",
+            "read_only": True,
+            "update_rate": 0.1,
+            "deadband": 0.5,
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "binding.tksp"
+            project.save(path)
+            loaded = Project.load(path)
+            binding = loaded.bindings[0]
+            self.assertEqual(binding["tag_id"], "plant.temperature")
+            self.assertTrue(binding["read_only"])
+
+    def test_plugin_registry_factory(self):
+        registry = PluginRegistry()
+        registry.register("counter", "component", lambda start=0: {"value": start},
+                          {"display_name": "Counter"})
+        plugin = registry.create("counter", start=5)
+        self.assertEqual(plugin["value"], 5)
+        self.assertIn("counter", registry.list_plugins("component"))
+        with self.assertRaises(KeyError):
+            registry.get("missing")
+
+    def test_account_lockout_and_unlock(self):
+        auth = AuthenticationEngine(max_failed_attempts=2, lockout_seconds=60)
+        auth.add_operator("engineer", "secret")
+        self.assertIsNone(auth.authenticate("engineer", "wrong"))
+        self.assertIsNone(auth.authenticate("engineer", "wrong"))
+        self.assertIsNone(auth.authenticate("engineer", "secret"))
+        self.assertTrue(auth.unlock("engineer"))
+        self.assertIsNotNone(auth.authenticate("engineer", "secret"))
+
+    def test_mfa_recovery_code_consumed_once(self):
+        auth = AuthenticationEngine()
+        auth.add_operator("engineer", "secret")
+        auth.configure_mfa("engineer", "123456", {"recover-1"})
+        self.assertTrue(auth.verify_mfa("engineer", "123456"))
+        self.assertTrue(auth.verify_mfa("engineer", "recover-1"))
+        self.assertFalse(auth.verify_mfa("engineer", "recover-1"))
+
+    def test_display_manager_assignments(self):
+        manager = DisplayManager()
+        manager.add_monitor(Monitor("primary", 0, 0, 1920, 1080, True))
+        manager.assign_station("main", "primary")
+        monitor = manager.station_monitor("main")
+        self.assertEqual(monitor.width, 1920)
+        with self.assertRaises(KeyError):
+            manager.assign_station("main", "missing")
+
+    def test_display_wall_configuration(self):
+        wall = DisplayWall("wall-1", "Operations Wall")
+        wall.add_panel(WallPanel("overview", "Main Screen", 0, 0, 960, 540))
+        wall.add_panel(WallPanel("alarms", "Alarm Screen", 960, 0, 960, 540))
+        self.assertEqual(len(wall.panels), 2)
+        self.assertTrue(wall.remove_panel("alarms"))
+
+    def test_deployment_archive_contains_project(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = create_deployment_archive(Project(), root / "release.tar.gz")
+            self.assertTrue(archive.is_file())
+            with tarfile.open(archive, "r:gz") as tar:
+                names = tar.getnames()
+                self.assertTrue(any(name.endswith("project.tksp") for name in names))
+
+    def test_layout_profile_resolution(self):
+        config = LayoutConfig(minimum_width=100, minimum_height=50)
+        x, y, width, height = resolve_position(
+            20, 30, 200, 100, 800, 600, config
+        )
+        self.assertEqual((x, y, width, height), (20, 30, 200, 100))
+
+    def test_grid_layout_produces_positions(self):
+        positions = grid_layout(5, 800, 600, columns=3, gap=10)
+        self.assertEqual(len(positions), 5)
+        self.assertTrue(all(width > 0 and height > 0 for _, _, width, height in positions))
+
+    def test_component_event_validation(self):
+        event = ComponentEvent("Click", "start_motor", debounce_ms=100)
+        self.assertEqual(event.validate(), [])
+        event.debounce_ms = -1
+        self.assertTrue(event.validate())
+
     def test_performance_monitor_sample(self):
         monitor = PerformanceMonitor()
         sample = monitor.sample(component_count=12)
@@ -219,6 +379,21 @@ class ProjectTests(unittest.TestCase):
             entries = storage.read_entries()
             self.assertEqual(entries[0]["alarm_id"], "a1")
 
+    def test_layout_and_events_persist(self):
+        project = Project()
+        project.events.append({
+            "component_id": "gauge",
+            "event_name": "Click",
+            "function_name": "open_details",
+        })
+        project.layout_profiles["Custom"] = {"width": 1366, "height": 768}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "layout.tksp"
+            project.save(path)
+            loaded = Project.load(path)
+            self.assertEqual(loaded.events[0]["function_name"], "open_details")
+            self.assertEqual(loaded.layout_profiles["Custom"]["width"], 1366)
+
     def test_project_multi_screen_management(self):
         project = Project()
         project.add_screen("Alarm Screen")
@@ -294,6 +469,76 @@ class ProjectTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_workflow_conditional_and_cancellation(self):
+        workflow = WorkflowEngine()
+        calls = []
+        workflow.register_action("set-ready", lambda: calls.append("ready") or "ready")
+        workflow.add_workflow(Workflow(
+            "startup",
+            "Startup",
+            nodes=[
+                {"type": "If", "condition": True, "action": "set-ready"},
+                {"type": "If", "condition": False, "action": "set-ready"},
+            ],
+        ))
+        self.assertEqual(workflow.start("startup"), ["ready"])
+        workflow.stop("startup")
+        self.assertEqual(workflow.workflows["startup"].state, "STOPPED")
+
+    def test_local_mqtt_adapter_publish_subscribe(self):
+        broker = LocalMqttBroker()
+        adapter = MqttAdapter(ConnectionInfo("mqtt-test", "MQTT"), broker)
+        received = []
+        self.assertTrue(adapter.connect())
+        adapter.subscribe("plant/status", lambda topic, value: received.append((topic, value)))
+        self.assertTrue(adapter.write("plant/status", "running"))
+        self.assertEqual(received, [("plant/status", "running")])
+        adapter.disconnect()
+
+    def test_http_adapter_get_and_put(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"value": 73}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            adapter = HttpAdapter(ConnectionInfo("http-test", "HTTP",
+                                                 f"http://127.0.0.1:{port}"))
+            self.assertTrue(adapter.connect())
+            self.assertEqual(adapter.read("tag"), {"value": 73})
+            self.assertTrue(adapter.write("tag", {"value": 74}))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_retry_policy_runs_bounded_attempts(self):
+        attempts = []
+        policy = RetryPolicy(attempts=3, delay_seconds=0)
+        with self.assertRaises(RuntimeError):
+            policy.run(lambda: attempts.append(1) or (_ for _ in ()).throw(RuntimeError("fail")))
+        self.assertEqual(len(attempts), 3)
+
+    def test_optional_serial_adapter_fails_safely(self):
+        adapter = SerialAdapter(ConnectionInfo("serial-test", "Serial", "missing-port"))
+        with self.assertRaises(RuntimeError):
+            adapter.connect()
+
     def test_runtime_tag_simulation_records_history(self):
         from core.application import Application
         application = Application()

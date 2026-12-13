@@ -10,6 +10,20 @@ python3 main.py
 
 No third-party Python packages are required.
 
+Headless project commands are available without launching Tkinter:
+
+```bash
+python3 studio_cli.py validate templates/industrial_hmi.tksp
+python3 studio_cli.py inspect templates/industrial_hmi.tksp
+python3 studio_cli.py export templates/industrial_hmi.tksp --output dist/application.py
+python3 studio_cli.py package templates/industrial_hmi.tksp --output dist/industrial-hmi
+python3 studio_cli.py verify-package dist/industrial-hmi
+python3 studio_cli.py archive templates/industrial_hmi.tksp --output dist/industrial-hmi.tar.gz
+```
+
+See the [complete guide](tutorials/complete_guide.md#20-export-and-deployment)
+for command details and deployment limitations.
+
 ## Features
 
 - Visual component canvas with selection and drag movement
@@ -62,6 +76,22 @@ No third-party Python packages are required.
 - Performance sampling
 - Central event journal
 - Maintenance plans and work orders
+- HTTP/HTTPS adapter
+- In-process MQTT-style pub/sub adapter
+- Optional Serial and Modbus TCP adapters
+- Connection retry policy
+- Responsive layout profiles
+- Component event assignment
+- Absolute, grid and anchored layout helpers
+- Alarm system and multi-station examples
+- Component, event, multi-station and test-case tutorials
+- Alarm, I/O, output, security and maintenance tutorials
+- Advanced component and responsive layout guides
+- Alarm and complete release walkthroughs
+- Binding and component-state inspector controls
+- Account lockout and MFA/recovery codes
+- Monitor assignment and display-wall configuration
+- Portable deployment archive creation
 - Runtime preview window
 - Standalone Python runtime export
 - Industrial HMI examples: motors, tanks, gauges, trends and annunciators
@@ -99,3 +129,11 @@ Open them through **File > Open Project**.
 ## Tutorials
 
 Start with [tutorials/index.md](tutorials/index.md).
+
+For one continuous tutorial, use the
+[comprehensive complete guide](tutorials/complete_guide.md).
+
+The tutorial library includes detailed installation, architecture, project
+schema, runtime lifecycle, component, binding, event, backend, I/O, alarm,
+workflow, security, station, diagnostics, maintenance, simulation, testing,
+deployment and troubleshooting guides.

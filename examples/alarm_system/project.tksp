@@ -1,0 +1,30 @@
+{
+  "name": "Alarm System",
+  "width": 1000,
+  "height": 600,
+  "components": [
+    {"id": "alarm-header", "type": "Panel", "name": "Alarm Header", "x": 30, "y": 20, "w": 940, "h": 70,
+     "props": {"bg": "#1e293b", "outline": "#334155", "text": "ALARM SUMMARY"}},
+    {"id": "high-temperature", "type": "Annunciator", "name": "High Temperature", "x": 50, "y": 130, "w": 430, "h": 54,
+     "props": {"text": "HIGH TEMPERATURE", "active": true, "priority": "High", "blink": true}},
+    {"id": "motor-fault", "type": "Annunciator", "name": "Motor Fault", "x": 50, "y": 210, "w": 430, "h": 54,
+     "props": {"text": "MOTOR P-101 FAULT", "active": true, "priority": "Critical", "blink": true}},
+    {"id": "acknowledge", "type": "Button", "name": "Acknowledge", "x": 540, "y": 130, "w": 180, "h": 48,
+     "props": {"text": "ACKNOWLEDGE", "enabled": true, "visible": true}},
+    {"id": "silence", "type": "Button", "name": "Silence", "x": 540, "y": 210, "w": 180, "h": 48,
+     "props": {"text": "SILENCE", "enabled": true, "visible": true}}
+  ],
+  "tags": {
+    "plant.temperature": 73.4,
+    "plant.motor1.running": false,
+    "plant.motor1.fault": true
+  },
+  "alarms": [
+    {"alarm_id": "high-temperature", "name": "High Temperature",
+     "message": "Temperature exceeded configured limit",
+     "source_tag": "plant.temperature", "priority": 2, "group": "Process", "enabled": true},
+    {"alarm_id": "motor-fault", "name": "Motor Fault",
+     "message": "Motor P-101 stopped unexpectedly",
+     "source_tag": "plant.motor1.fault", "priority": 1, "group": "Motors", "enabled": true}
+  ]
+}

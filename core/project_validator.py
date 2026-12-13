@@ -1,24 +1,60 @@
 """Validation for Tkinter Studio project models."""
 
-from typing import Iterable
+import math
+from numbers import Real
 
 
 def validate_project(project) -> list[str]:
     errors: list[str] = []
-    if not isinstance(getattr(project, "name", ""), str) or not project.name.strip():
+    name = getattr(project, "name", "")
+    if not isinstance(name, str) or not name.strip():
         errors.append("Project name is required")
-    if project.width <= 0 or project.height <= 0:
+
+    width = getattr(project, "width", None)
+    height = getattr(project, "height", None)
+    dimensions_valid = all(
+        isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+        for value in (width, height)
+    )
+    if not dimensions_valid:
         errors.append("Canvas dimensions must be positive")
+
+    components = getattr(project, "components", None)
+    if not isinstance(components, list):
+        errors.append("Components must be a list")
+        return errors
+
     ids: set[str] = set()
-    for component in project.components:
+    for index, component in enumerate(components):
+        if not isinstance(component, dict):
+            errors.append(f"Component {index + 1} must be an object")
+            continue
+
         component_id = component.get("id")
-        if not component_id:
+        if not isinstance(component_id, str) or not component_id.strip():
             errors.append("Component is missing an id")
         elif component_id in ids:
             errors.append(f"Duplicate component id: {component_id}")
-        ids.add(component_id)
-        if component.get("w", 0) <= 0 or component.get("h", 0) <= 0:
-            errors.append(f"{component.get('name', component_id)} has invalid dimensions")
-        if component.get("x", 0) < 0 or component.get("y", 0) < 0:
-            errors.append(f"{component.get('name', component_id)} is outside the canvas")
+        else:
+            ids.add(component_id)
+
+        label = component.get("name", component_id or f"Component {index + 1}")
+        x, y, component_width, component_height = (
+            component.get(key, default)
+            for key, default in (("x", 0), ("y", 0), ("w", 0), ("h", 0))
+        )
+        geometry = (x, y, component_width, component_height)
+        if not all(
+            isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+            for value in geometry
+        ):
+            errors.append(f"{label} has invalid geometry")
+            continue
+        if component_width <= 0 or component_height <= 0:
+            errors.append(f"{label} has invalid dimensions")
+        elif x < 0 or y < 0 or (
+            dimensions_valid
+            and (x + component_width > width or y + component_height > height)
+        ):
+            errors.append(f"{label} is outside the canvas")
     return errors
