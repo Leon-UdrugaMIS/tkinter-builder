@@ -87,6 +87,26 @@ class ProjectTests(unittest.TestCase):
             (0, 0),
         )
 
+    def test_unchanged_root_tab_event_does_not_rebuild_the_designer(self):
+        class FakeNotebook:
+            def select(self):
+                return "selected-tab"
+
+        window = DesignerWindow.__new__(DesignerWindow)
+        window.screen_selection = {None: "main-screen"}
+        window.selected_id = "gauge"
+        refresh_calls = []
+        window._refresh_all = lambda: refresh_calls.append(True)
+
+        window._screen_tab_changed(
+            SimpleNamespace(widget=FakeNotebook()),
+            None,
+            {"selected-tab": "main-screen"},
+        )
+
+        self.assertEqual(refresh_calls, [])
+        self.assertEqual(window.selected_id, "gauge")
+
     def test_main_reports_missing_graphical_display_clearly(self):
         error = StringIO()
         with patch.object(

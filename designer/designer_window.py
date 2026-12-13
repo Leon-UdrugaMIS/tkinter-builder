@@ -438,6 +438,8 @@ class DesignerWindow(tk.Tk):
         screen_id = tab_screens.get(event.widget.select())
         if screen_id is None:
             return
+        if self.screen_selection.get(parent_id) == screen_id:
+            return
         self.screen_selection[parent_id] = screen_id
         self.selected_id = None
         self._refresh_all()
