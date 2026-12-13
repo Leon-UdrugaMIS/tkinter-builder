@@ -6,7 +6,7 @@ import copy
 import json
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from pathlib import Path
 
 from core.project import Project
@@ -369,10 +369,7 @@ class DesignerWindow(tk.Tk):
             ).pack(side="left", padx=(2, 0), pady=2)
         if selected_root_id is not None:
             self.screen_selection[None] = selected_root_id
-            active = next(screen for screen in roots if screen["screen_id"] == selected_root_id)
-            self.active_screen_id = selected_root_id
-            self.active_screen = active.get("name", "Untitled")
-            self.active_screen_path.append(selected_root_id)
+        branch_path = [selected_root_id] if selected_root_id is not None else []
         ttk.Button(
             root_row,
             text="+ Main Tab",
@@ -394,7 +391,7 @@ class DesignerWindow(tk.Tk):
                 self.screen_selection.pop(parent_id, None)
                 selected_child_id = None
             for screen in children:
-                selected = screen["screen_id"] == selected_child_id
+                selected = screen["screen_id"] == self.active_screen_id
                 tk.Button(
                     row,
                     text=screen.get("name", "Untitled"),
@@ -417,13 +414,19 @@ class DesignerWindow(tk.Tk):
 
             if selected_child_id is None:
                 break
-            active = next(screen for screen in children
-                          if screen["screen_id"] == selected_child_id)
-            self.active_screen_id = selected_child_id
-            self.active_screen = active.get("name", "Untitled")
-            self.active_screen_path.append(selected_child_id)
+            branch_path.append(selected_child_id)
             parent_id = selected_child_id
             depth += 1
+        if branch_path:
+            if self.active_screen_id not in branch_path:
+                self.active_screen_id = branch_path[-1]
+            active_index = branch_path.index(self.active_screen_id)
+            self.active_screen_path = branch_path[:active_index + 1]
+            active_screen = next(
+                screen for screen in self.project.screens
+                if screen.get("screen_id") == self.active_screen_id
+            )
+            self.active_screen = active_screen.get("name", "Untitled")
 
     def _select_screen(self, parent_id: str | None, screen_id: str) -> None:
         screen = next(
@@ -436,8 +439,29 @@ class DesignerWindow(tk.Tk):
         if screen is None:
             return
         if self.screen_selection.get(parent_id) == screen_id:
+            if self.__dict__.get("active_screen_id", screen_id) == screen_id:
+                return
+            self.active_screen_id = screen_id
+            self.selected_id = None
+            self._refresh_all()
             return
         self.screen_selection[parent_id] = screen_id
+        self.active_screen_id = screen_id
+        if parent_id is None:
+            visited = {screen_id}
+            while True:
+                child_id = self.screen_selection.get(self.active_screen_id)
+                child = next(
+                    (item for item in self.project.screens
+                     if isinstance(item, dict)
+                     and item.get("screen_id") == child_id
+                     and item.get("parent_id") == self.active_screen_id),
+                    None,
+                )
+                if child is None or child_id in visited:
+                    break
+                self.active_screen_id = child_id
+                visited.add(child_id)
         self.selected_id = None
         self._refresh_all()
 
@@ -458,6 +482,7 @@ class DesignerWindow(tk.Tk):
         self._snapshot_before_change()
         screen = self.project.add_screen(name, parent_id)
         self.screen_selection[parent_id] = screen["screen_id"]
+        self.active_screen_id = screen["screen_id"]
         self.selected_id = None
         self._refresh_all()
 
@@ -648,7 +673,7 @@ class DesignerWindow(tk.Tk):
                                font=("Segoe UI", max(8, int(props.get("font_size", 11) * z)),
                                      "bold" if props.get("bold") else "normal"))
         elif typ == "Button":
-            bg = "#2563eb" if enabled else "#334155"
+            bg = ("#1d4ed8" if props.get("pressed") else "#2563eb") if enabled else "#334155"
             canvas.create_rectangle(x, y, x + w, y + h, fill=bg, outline="#60a5fa")
             canvas.create_text(x + w // 2, y + h // 2, text=props.get("text", c["name"]),
                                fill="#ffffff", font=("Segoe UI", 10, "bold"))
@@ -719,13 +744,19 @@ class DesignerWindow(tk.Tk):
             canvas.create_rectangle(x, y, x + w, y + h, fill="#111827", outline="#475569")
             row_height = max(18, min(24, h // 4))
             items = props.get("items", [props.get("text", c["name"]), "Item 2", "Item 3"])
+            if not isinstance(items, list):
+                items = [str(items)]
+            selected_index = props.get("selected_index", 0)
+            if not isinstance(selected_index, int):
+                selected_index = 0
             for index, item in enumerate(items[:max(1, h // row_height)]):
                 item_y = y + index * row_height
-                if index == 0:
+                if index == selected_index:
                     canvas.create_rectangle(x + 1, item_y + 1, x + w - 1,
                                             item_y + row_height, fill="#1d4ed8", outline="")
                 canvas.create_text(x + 8, item_y + row_height // 2, text=str(item),
-                                   fill="#f8fafc" if index == 0 else "#cbd5e1", anchor="w")
+                                   fill="#f8fafc" if index == selected_index else "#cbd5e1",
+                                   anchor="w")
         elif typ in ("Indicator", "RGB Indicator"):
             color = props.get("on_color", "#22c55e") if props.get("state", True) else props.get("off_color", "#475569")
             r = min(w, h) // 3
@@ -779,8 +810,9 @@ class DesignerWindow(tk.Tk):
                                   fill="#bae6fd", outline="")
         elif typ == "Conveyor":
             belt_y = y + h * 2 // 3
+            belt_color = "#22c55e" if props.get("state") else "#64748b"
             canvas.create_line(x + 12, belt_y, x + w - 12, belt_y,
-                               fill="#64748b", width=6)
+                               fill=belt_color, width=6)
             canvas.create_oval(x + 5, belt_y - 7, x + 19, belt_y + 7,
                                fill="#334155", outline="#94a3b8")
             canvas.create_oval(x + w - 19, belt_y - 7, x + w - 5, belt_y + 7,
@@ -1104,6 +1136,18 @@ class DesignerWindow(tk.Tk):
         screens = build_runtime_screens(self.project)
         screens_by_id = {screen["screen_id"]: screen for screen in screens}
         screen_selection: dict[str | None, str] = {}
+        runtime_components = {
+            component["id"]: copy.deepcopy(component)
+            for component in self.project.components
+        }
+        for screen in screens:
+            screen["components"] = [
+                runtime_components[component["id"]]
+                for component in screen["components"]
+                if component["id"] in runtime_components
+            ]
+        dragging: dict[str, str | None] = {"component_id": None}
+        active_screen_id: str | None = None
 
         def selected_path() -> list[str]:
             roots = [screen for screen in screens if screen["parent_id"] is None]
@@ -1136,7 +1180,10 @@ class DesignerWindow(tk.Tk):
                 row.pack(fill="x")
                 selected_id = path[depth] if depth < len(path) else None
                 for screen in children:
-                    selected = screen["screen_id"] == selected_id
+                    selected = (
+                        screen["screen_id"] == selected_id
+                        if depth == 0 else screen["screen_id"] == active_screen_id
+                    )
                     tk.Button(
                         row,
                         text=screen["name"],
@@ -1149,22 +1196,133 @@ class DesignerWindow(tk.Tk):
                     break
                 parent_id = selected_id
 
-        def show_screen(screen_id: str) -> None:
-            screen = screens_by_id.get(screen_id)
-            if screen is None:
-                return
-            screen_selection[screen["parent_id"]] = screen_id
-            render_navigation()
-            path = selected_path()
-            if not path:
-                return
+        def active_components() -> list[dict]:
+            if active_screen_id is None:
+                return []
+            return screens_by_id[active_screen_id]["components"]
+
+        def draw_active_screen() -> None:
             canvas.delete("all")
-            for component in screens_by_id[path[-1]]["components"]:
+            for component in active_components():
                 if component["props"].get("visible", True):
                     self._render_component(
                         component, 0, 0, canvas=canvas, zoom=1, preview=True,
                     )
 
+        def component_at(x: int, y: int) -> dict | None:
+            for component in reversed(active_components()):
+                if not component["props"].get("visible", True):
+                    continue
+                if (component["x"] <= x <= component["x"] + component["w"]
+                        and component["y"] <= y <= component["y"] + component["h"]):
+                    return component
+            return None
+
+        def set_slider_value(component: dict, x: int) -> None:
+            props = component["props"]
+            minimum = props.get("min", 0)
+            maximum = props.get("max", 100)
+            if not isinstance(minimum, (int, float)):
+                minimum = 0
+            if not isinstance(maximum, (int, float)) or maximum <= minimum:
+                maximum = minimum + 1
+            width = max(1, component["w"] - 20)
+            ratio = max(0.0, min(1.0, (x - component["x"] - 10) / width))
+            props["value"] = round(minimum + ratio * (maximum - minimum))
+
+        def handle_canvas_click(event: tk.Event) -> None:
+            dragging["component_id"] = None
+            component = component_at(event.x, event.y)
+            if component is None:
+                return
+            props = component["props"]
+            if not props.get("enabled", True):
+                return
+            kind = component["type"]
+            if kind == "Button":
+                props["pressed"] = not props.get("pressed", False)
+            elif kind == "Checkbox":
+                props["checked"] = not props.get("checked", False)
+            elif kind == "Combobox":
+                options = props.get("values", props.get("options", []))
+                if not isinstance(options, list) or not options:
+                    options = ["Option 1", "Option 2", "Option 3"]
+                options = [str(option) for option in options]
+                current = props.get("text")
+                next_index = (options.index(current) + 1) % len(options) if current in options else 0
+                props["text"] = options[next_index]
+            elif kind == "Entry":
+                text = simpledialog.askstring(
+                    "Edit value", component.get("name", "Entry"),
+                    initialvalue=props.get("text", ""), parent=preview,
+                )
+                if text is not None:
+                    props["text"] = text
+            elif kind == "Slider":
+                dragging["component_id"] = component["id"]
+                set_slider_value(component, event.x)
+            elif kind in ("Motor", "Pump", "Indicator", "RGB Indicator", "Sensor"):
+                props["state"] = not props.get("state", False)
+            elif kind == "Valve":
+                props["open"] = not props.get("open", False)
+            elif kind == "Conveyor":
+                props["state"] = not props.get("state", False)
+            elif kind == "Annunciator":
+                props["active"] = not props.get("active", False)
+            elif kind == "Tank":
+                relative_y = max(0, min(component["h"], event.y - component["y"]))
+                props["value"] = round(100 * (1 - relative_y / max(1, component["h"])))
+            elif kind == "Listbox":
+                items = props.get("items", [])
+                if isinstance(items, list) and items:
+                    row_height = max(18, min(24, component["h"] // 4))
+                    index = (event.y - component["y"]) // row_height
+                    if 0 <= index < len(items):
+                        props["selected_index"] = index
+            draw_active_screen()
+
+        def handle_canvas_drag(event: tk.Event) -> None:
+            component_id = dragging["component_id"]
+            if component_id is None:
+                return
+            component = next(
+                (item for item in active_components() if item["id"] == component_id),
+                None,
+            )
+            if component is not None:
+                set_slider_value(component, event.x)
+                draw_active_screen()
+
+        def finish_canvas_drag(event: tk.Event) -> None:
+            dragging["component_id"] = None
+
+        def show_screen(screen_id: str) -> None:
+            nonlocal active_screen_id
+            screen = screens_by_id.get(screen_id)
+            if screen is None:
+                return
+            parent_id = screen["parent_id"]
+            if screen_selection.get(parent_id) == screen_id:
+                active_screen_id = screen_id
+            else:
+                screen_selection[parent_id] = screen_id
+                active_screen_id = screen_id
+                if parent_id is None:
+                    visited = {screen_id}
+                    while True:
+                        child_id = screen_selection.get(active_screen_id)
+                        child = screens_by_id.get(child_id)
+                        if (child is None or child["parent_id"] != active_screen_id
+                                or child_id in visited):
+                            break
+                        active_screen_id = child_id
+                        visited.add(child_id)
+            render_navigation()
+            draw_active_screen()
+
+        canvas.bind("<Button-1>", handle_canvas_click)
+        canvas.bind("<B1-Motion>", handle_canvas_drag)
+        canvas.bind("<ButtonRelease-1>", finish_canvas_drag)
         roots = [screen for screen in screens if screen["parent_id"] is None]
         if roots:
             show_screen(roots[0]["screen_id"])

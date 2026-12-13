@@ -101,6 +101,49 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(refresh_calls, [])
         self.assertEqual(window.selected_id, "gauge")
 
+    def test_returning_to_main_screen_keeps_nested_selection_for_later(self):
+        main = {"screen_id": "main", "name": "Main", "parent_id": None}
+        subtab = {"screen_id": "subtab", "name": "Subtab", "parent_id": "main"}
+        other_main = {"screen_id": "other", "name": "Other", "parent_id": None}
+
+        class FakeWidget:
+            def __init__(self, parent=None, **kwargs):
+                self.parent = parent
+                self.children = []
+                if isinstance(parent, FakeWidget):
+                    parent.children.append(self)
+            def pack(self, **kwargs): pass
+            def destroy(self):
+                if self.parent and self in self.parent.children:
+                    self.parent.children.remove(self)
+            def winfo_children(self): return self.children
+
+        window = DesignerWindow.__new__(DesignerWindow)
+        window.project = SimpleNamespace(screens=[main, subtab, other_main])
+        window.screen_selection = {None: "main", "main": "subtab"}
+        window.active_screen_id = "subtab"
+        window.active_screen_path = []
+        window.selected_id = None
+        window.screen_tabs_container = FakeWidget()
+        window._refresh_all = window._refresh_screen_tabs
+
+        with (
+            patch("designer.designer_window.tk.Frame", FakeWidget),
+            patch("designer.designer_window.tk.Button", FakeWidget),
+            patch("designer.designer_window.ttk.Button", FakeWidget),
+        ):
+            window._refresh_screen_tabs()
+            window._select_screen(None, "main")
+            self.assertEqual(window.active_screen_id, "main")
+            self.assertEqual(window.screen_selection["main"], "subtab")
+            self.assertEqual(window.active_screen_path, ["main"])
+
+            window._select_screen(None, "other")
+            self.assertEqual(window.active_screen_id, "other")
+            window._select_screen(None, "main")
+
+        self.assertEqual(window.active_screen_id, "subtab")
+
     def test_main_reports_missing_graphical_display_clearly(self):
         error = StringIO()
         with patch.object(
@@ -508,7 +551,12 @@ class ProjectTests(unittest.TestCase):
             "x": 0, "y": 0, "w": 100, "h": 30,
             "props": {"text": "ALARM ONLY", "visible": True},
         }
-        project.components = [home, alarm]
+        checkbox = {
+            "id": "alarm-checkbox", "type": "Checkbox", "name": "Acknowledge",
+            "x": 10, "y": 35, "w": 120, "h": 30,
+            "props": {"text": "Acknowledge", "checked": False, "visible": True},
+        }
+        project.components = [home, alarm, checkbox]
         project.screens = [
             {
                 "screen_id": "screen-home",
@@ -520,12 +568,13 @@ class ProjectTests(unittest.TestCase):
                 "screen_id": "screen-alarms",
                 "name": "Alarms",
                 "parent_id": "screen-home",
-                "components": ["alarm-label"],
+                "components": ["alarm-label", "alarm-checkbox"],
             },
         ]
         screens = build_runtime_screens(project)
         self.assertEqual([[component["id"] for component in screen["components"]]
-                          for screen in screens], [["home-label"], ["alarm-label"]])
+                          for screen in screens],
+                         [["home-label"], ["alarm-label", "alarm-checkbox"]])
         self.assertEqual(screens[1]["parent_id"], "screen-home")
 
         class FakeRoot:
@@ -559,14 +608,22 @@ class ProjectTests(unittest.TestCase):
             def __init__(self, parent, **kwargs):
                 super().__init__(parent, **kwargs)
                 self.texts = []
+                self.rectangles = []
+                self.bindings = {}
                 type(self).instance = self
-            def delete(self, tag): self.texts.clear()
+            def delete(self, tag):
+                self.texts.clear()
+                self.rectangles.clear()
             def create_text(self, *args, **kwargs): self.texts.append(kwargs.get("text"))
-            def create_rectangle(self, *args, **kwargs): pass
+            def create_rectangle(self, *args, **kwargs): self.rectangles.append(kwargs)
             def create_oval(self, *args, **kwargs): pass
+            def create_line(self, *args, **kwargs): pass
+            def create_polygon(self, *args, **kwargs): pass
+            def bind(self, sequence, callback): self.bindings[sequence] = callback
 
         tkinter_stub = SimpleNamespace(
             Tk=FakeRoot, Frame=FakeWidget, Button=FakeButton, Canvas=FakeCanvas,
+            simpledialog=SimpleNamespace(askstring=lambda *args, **kwargs: None),
         )
         namespace = {"__name__": "generated_runtime_test"}
         with patch.dict("sys.modules", {"tkinter": tkinter_stub}):
@@ -574,7 +631,17 @@ class ProjectTests(unittest.TestCase):
             app = namespace["ExportedApp"]()
         self.assertEqual(FakeCanvas.instance.texts, ["HOME ONLY"])
         FakeButton.instances[1].kwargs["command"]()
-        self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY"])
+        self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY", "Acknowledge"])
+        FakeCanvas.instance.bindings["<Button-1>"](SimpleNamespace(x=20, y=45))
+        self.assertIn(
+            "#2563eb",
+            [rectangle.get("fill") for rectangle in FakeCanvas.instance.rectangles],
+        )
+        self.assertFalse(checkbox["props"]["checked"])
+        FakeButton.instances[0].kwargs["command"]()
+        self.assertEqual(FakeCanvas.instance.texts, ["HOME ONLY"])
+        FakeButton.instances[1].kwargs["command"]()
+        self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY", "Acknowledge"])
 
     def test_runtime_preview_renders_only_the_selected_screen(self):
         project = Project()
@@ -588,12 +655,17 @@ class ProjectTests(unittest.TestCase):
             "x": 0, "y": 0, "w": 100, "h": 30,
             "props": {"text": "ALARM ONLY", "visible": True},
         }
-        project.components = [home, alarm]
+        checkbox = {
+            "id": "alarm-checkbox", "type": "Checkbox", "name": "Acknowledge",
+            "x": 10, "y": 35, "w": 120, "h": 30,
+            "props": {"text": "Acknowledge", "checked": False, "visible": True},
+        }
+        project.components = [home, alarm, checkbox]
         project.screens = [
             {"screen_id": "home", "name": "Home", "parent_id": None,
              "components": ["home-label"]},
             {"screen_id": "alarms", "name": "Alarms", "parent_id": "home",
-             "components": ["alarm-label"]},
+             "components": ["alarm-label", "alarm-checkbox"]},
         ]
 
         class FakeWidget:
@@ -619,9 +691,15 @@ class ProjectTests(unittest.TestCase):
             def __init__(self, parent, **kwargs):
                 super().__init__(parent, **kwargs)
                 self.texts = []
+                self.rectangles = []
+                self.bindings = {}
                 type(self).instance = self
-            def delete(self, tag): self.texts.clear()
+            def delete(self, tag):
+                self.texts.clear()
+                self.rectangles.clear()
             def create_text(self, *args, **kwargs): self.texts.append(kwargs.get("text"))
+            def create_rectangle(self, *args, **kwargs): self.rectangles.append(kwargs)
+            def bind(self, sequence, callback): self.bindings[sequence] = callback
             def __getattr__(self, name):
                 if name.startswith("create_"):
                     return lambda *args, **kwargs: None
@@ -647,7 +725,15 @@ class ProjectTests(unittest.TestCase):
             window.preview_project()
             self.assertEqual(FakeCanvas.instance.texts, ["HOME ONLY"])
             FakeButton.instances[1].kwargs["command"]()
-            self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY"])
+            self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY", "Acknowledge"])
+            FakeCanvas.instance.bindings["<Button-1>"](SimpleNamespace(x=20, y=45))
+            self.assertIn(
+                "#2563eb",
+                [rectangle.get("fill") for rectangle in FakeCanvas.instance.rectangles],
+            )
+            self.assertFalse(checkbox["props"]["checked"])
+            FakeButton.instances[0].kwargs["command"]()
+            self.assertEqual(FakeCanvas.instance.texts, ["HOME ONLY"])
 
     def test_palette_components_have_distinct_canvas_previews(self):
         class FakeCanvas:

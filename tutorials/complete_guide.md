@@ -315,6 +315,8 @@ project.add_screen("Settings Screen")
 The first row contains main tabs. Select a main tab to show its subtabs below;
 select a subtab to reveal another row for its children. Each row has an add
 button for that level. Switching main tabs remembers the selected subtab path.
+Clicking the currently active main tab again returns to that main screen without
+forgetting its nested selection; selecting the main tab later restores that path.
 Screen IDs and parent IDs persist in the project, so nested navigation is
 restored when the file is reopened.
 
@@ -328,6 +330,15 @@ project components.
 This screen navigation is a presentation feature, not multi-monitor
 distribution. It does not configure station-specific permissions, synchronize
 state between windows, or implement a display wall.
+
+Runtime Preview and exported applications accept input for common controls:
+buttons show a pressed state; checkboxes toggle; comboboxes cycle through their
+configured values (or sample options); entries prompt for text; sliders respond
+to clicks and dragging; and listboxes select rows. Motor, pump, indicator,
+sensor, valve, conveyor, and annunciator previews toggle their displayed state;
+clicking a tank adjusts its displayed level. These preview changes are local to
+the running window and are not saved back to the project. Assigned backend
+function names are not executed by the generated runtime.
 
 ---
 
