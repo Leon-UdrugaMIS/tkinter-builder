@@ -1151,17 +1151,34 @@ The CLI validates and packages projects without starting the graphical
 designer. It is suitable for local scripts and CI checks:
 
 ```bash
+python3 studio_cli.py diff projects/baseline.tksp projects/review.tksp
+python3 studio_cli.py diff projects/baseline.tksp projects/review.tksp --json
+python3 studio_cli.py check templates/industrial_hmi.tksp
+python3 studio_cli.py check templates/industrial_hmi.tksp --json
 python3 studio_cli.py validate templates/industrial_hmi.tksp
 python3 studio_cli.py validate templates/industrial_hmi.tksp --json
 python3 studio_cli.py inspect templates/industrial_hmi.tksp
 ```
 
+`diff` compares migrated project snapshots. Its default output lists changed
+paths; `--json` includes the before/after values. It exits `0` when the
+projects match, `1` when changes are present, and `2` if a project cannot be
+loaded, making it suitable for CI comparisons.
+
+`check` runs project validation and compiles the generated runtime source in
+memory. It writes no build files and does not launch Tkinter; it checks Python
+syntax only, not runtime rendering or hardware behavior. It exits `0` when
+both checks pass, `1` when validation or syntax checking fails, and `2` if the
+project cannot be loaded.
+
 `validate` exits with status `0` for a valid project, `1` when project
 validation finds errors, and `2` when the project cannot be loaded. JSON mode
 prints the validation report to standard output. The current validator checks
 project name, canvas size, component IDs and geometry, screen names and screen
-component references; passing it does not certify bindings, workflow logic,
-hardware communications or safety.
+component references, binding structure and component references, alarm
+priorities and IDs, workflow and event record structure, and tag IDs. Passing
+it does not certify binding behavior, workflow logic, hardware communications
+or safety.
 
 Export or package a project:
 

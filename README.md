@@ -13,6 +13,8 @@ No third-party Python packages are required.
 Headless project commands are available without launching Tkinter:
 
 ```bash
+python3 studio_cli.py diff projects/baseline.tksp projects/review.tksp
+python3 studio_cli.py check templates/industrial_hmi.tksp
 python3 studio_cli.py validate templates/industrial_hmi.tksp
 python3 studio_cli.py inspect templates/industrial_hmi.tksp
 python3 studio_cli.py export templates/industrial_hmi.tksp --output dist/application.py

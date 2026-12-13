@@ -86,6 +86,62 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertIn('"schema_version"', output.getvalue())
 
+    def test_cli_diff_reports_changes_and_exit_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before_path = root / "before.tksp"
+            after_path = root / "after.tksp"
+            Project().save(before_path)
+            changed = Project()
+            changed.name = "Updated HMI"
+            changed.save(after_path)
+
+            output = StringIO()
+            with redirect_stdout(output):
+                result = run_cli(["diff", str(before_path), str(after_path)])
+            self.assertEqual(result, 1)
+            self.assertIn("name", output.getvalue())
+
+            output = StringIO()
+            with redirect_stdout(output):
+                result = run_cli(["diff", str(before_path), str(after_path), "--json"])
+            report = json.loads(output.getvalue())
+            self.assertEqual(result, 1)
+            self.assertEqual(report["change_count"], 1)
+            self.assertEqual(report["changes"][0]["path"], "name")
+
+            output = StringIO()
+            with redirect_stdout(output):
+                result = run_cli(["diff", str(before_path), str(before_path)])
+            self.assertEqual(result, 0)
+            self.assertEqual(output.getvalue().strip(), "No differences.")
+
+    def test_cli_check_validates_and_compiles_without_writing_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project_path = root / "valid.tksp"
+            Project().save(project_path)
+            output = StringIO()
+            with redirect_stdout(output):
+                result = run_cli(["check", str(project_path), "--json"])
+            report = json.loads(output.getvalue())
+            self.assertEqual(result, 0)
+            self.assertTrue(report["valid"])
+            self.assertEqual(report["runtime_syntax"]["status"], "passed")
+            self.assertEqual(sorted(path.name for path in root.iterdir()), ["valid.tksp"])
+
+            invalid = Project()
+            invalid.tags = None
+            invalid_path = root / "invalid.tksp"
+            invalid.save(invalid_path)
+            output = StringIO()
+            with redirect_stdout(output):
+                result = run_cli(["check", str(invalid_path), "--json"])
+            report = json.loads(output.getvalue())
+            self.assertEqual(result, 1)
+            self.assertEqual(report["runtime_syntax"]["status"], "skipped")
+            self.assertIn("Project validation failed", report["runtime_syntax"]["reason"])
+
     def test_cli_rejects_missing_and_invalid_project(self):
         errors = StringIO()
         with tempfile.TemporaryDirectory() as directory:
@@ -135,6 +191,57 @@ class ProjectTests(unittest.TestCase):
             "Screen Broken components must be a list",
             validate_project(project),
         )
+
+    def test_project_validator_checks_bindings_and_component_references(self):
+        project = Project()
+        project.bindings = [
+            {
+                "component_id": "missing-component",
+                "property_name": "value",
+                "tag_id": "plant.temperature",
+                "update_rate": 0,
+                "deadband": -1,
+            }
+        ]
+        errors = validate_project(project)
+        self.assertIn("Binding 1 references an unknown component", errors)
+        self.assertIn("Binding 1 update_rate must be a finite positive number", errors)
+        self.assertIn("Binding 1 deadband must be a finite non-negative number", errors)
+
+    def test_project_validator_checks_alarm_workflow_and_event_records(self):
+        project = Project()
+        project.alarms = [
+            {
+                "alarm_id": "duplicate",
+                "name": "Alarm",
+                "message": "Alarm message",
+                "source_tag": "plant.temperature",
+                "priority": 5,
+            },
+            {
+                "alarm_id": "duplicate",
+                "name": "Alarm",
+                "message": "Alarm message",
+                "source_tag": "plant.temperature",
+                "priority": 2,
+            },
+        ]
+        project.workflows = [
+            {"workflow_id": "startup", "name": "Startup", "nodes": [None]}
+        ]
+        project.events = [
+            {
+                "component_id": "unknown-component",
+                "event_name": "",
+                "function_name": "",
+            }
+        ]
+        errors = validate_project(project)
+        self.assertIn("Alarm duplicate priority must be an integer from 1 to 4", errors)
+        self.assertIn("Duplicate alarm ID: duplicate", errors)
+        self.assertIn("Workflow startup node 1 must be an object", errors)
+        self.assertIn("Event assignment 1 references an unknown component", errors)
+        self.assertIn("Event assignment 1 is missing a function name", errors)
 
     def test_cli_package_and_verify(self):
         with tempfile.TemporaryDirectory() as directory:
