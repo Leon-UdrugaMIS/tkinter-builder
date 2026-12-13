@@ -1,0 +1,1 @@
+"""Tkinter Studio designer package."""

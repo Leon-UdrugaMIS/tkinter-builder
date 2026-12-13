@@ -1,0 +1,14 @@
+{
+  "name": "Hello World",
+  "width": 700,
+  "height": 420,
+  "components": [
+    {"id": "title", "type": "Label", "name": "Title", "x": 50, "y": 40, "w": 300, "h": 44,
+     "props": {"text": "HELLO FROM TKINTER STUDIO", "text_color": "#f8fafc", "font_size": 18, "bold": true}},
+    {"id": "button", "type": "Button", "name": "Action", "x": 50, "y": 120, "w": 180, "h": 48,
+     "props": {"text": "RUN", "enabled": true, "visible": true}},
+    {"id": "indicator", "type": "Indicator", "name": "Status", "x": 50, "y": 210, "w": 180, "h": 40,
+     "props": {"text": "STATUS READY", "state": true, "on_color": "#22c55e", "off_color": "#475569"}}
+  ],
+  "tags": {}
+}

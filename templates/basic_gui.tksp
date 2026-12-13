@@ -1,0 +1,14 @@
+{
+  "name": "Basic GUI",
+  "width": 800,
+  "height": 500,
+  "components": [
+    {"id": "title", "type": "Label", "name": "Application Title", "x": 40, "y": 34, "w": 300, "h": 40,
+     "props": {"text": "MY APPLICATION", "text_color": "#f8fafc", "font_size": 20, "bold": true}},
+    {"id": "start", "type": "Button", "name": "Start Button", "x": 40, "y": 120, "w": 180, "h": 48,
+     "props": {"text": "START", "enabled": true, "visible": true}},
+    {"id": "status", "type": "Indicator", "name": "Status", "x": 40, "y": 210, "w": 180, "h": 40,
+     "props": {"text": "READY", "state": true, "on_color": "#22c55e", "off_color": "#475569"}}
+  ],
+  "tags": {}
+}

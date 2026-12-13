@@ -1,0 +1,23 @@
+{
+  "name": "Industrial HMI",
+  "width": 1000,
+  "height": 600,
+  "components": [
+    {"id": "header", "type": "Panel", "name": "Header", "x": 30, "y": 20, "w": 940, "h": 70,
+     "props": {"bg": "#1e293b", "outline": "#334155", "text": "PROCESS OVERVIEW"}},
+    {"id": "motor", "type": "Motor", "name": "Pump P-101", "x": 60, "y": 130, "w": 180, "h": 150,
+     "props": {"text": "PUMP P-101", "state": true, "on_color": "#22c55e"}},
+    {"id": "tank", "type": "Tank", "name": "Storage Tank", "x": 280, "y": 120, "w": 220, "h": 200,
+     "props": {"text": "TK-100", "value": 68, "unit": "%"}},
+    {"id": "gauge", "type": "Gauge", "name": "Temperature", "x": 540, "y": 120, "w": 220, "h": 200,
+     "props": {"text": "TEMPERATURE", "value": 73, "unit": "°C", "min": 0, "max": 100}},
+    {"id": "alarm", "type": "Annunciator", "name": "High Temperature", "x": 60, "y": 360, "w": 400, "h": 54,
+     "props": {"text": "HIGH TEMPERATURE", "priority": "Warning", "active": true}}
+  ],
+  "tags": {
+    "plant.line1.motor1.running": true,
+    "plant.tank1.level": 68,
+    "plant.line1.motor1.temperature": 73.4,
+    "plant.alarm.high_temperature": true
+  }
+}

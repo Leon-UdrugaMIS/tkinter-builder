@@ -1,0 +1,951 @@
+"""Main Tkinter Studio designer window."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from pathlib import Path
+
+from core.project import Project
+from core.settings_store import SettingsStore
+from components.component_registry import standard_component_registry
+from core.recent_projects import RecentProjects
+
+
+PALETTE = [
+    ("STANDARD", ["Label", "Button", "Entry", "Checkbox", "Combobox", "Progressbar", "Slider"]),
+    ("CONTAINERS", ["Frame", "Panel", "Notebook", "Scrollable Frame"]),
+    ("DATA", ["Table", "Listbox", "Cartesian Graph", "Line Graph", "Trend"]),
+    ("INDICATORS", ["Indicator", "RGB Indicator", "Gauge", "Linear Gauge"]),
+    ("ALARM", ["Annunciator", "Alarm Table"]),
+    ("INDUSTRY", ["Motor", "Pump", "Valve", "Tank", "Pipe", "Conveyor", "Sensor"]),
+]
+
+
+class DesignerWindow(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("Tkinter Studio — Industrial HMI")
+        self.geometry("1500x920")
+        self.minsize(1180, 720)
+        self.configure(bg="#090e18")
+
+        self.project = Project()
+        self.selected_id: str | None = "gauge"
+        self.undo_stack: list[dict] = []
+        self.redo_stack: list[dict] = []
+        self.zoom = 1.0
+        self.grid_visible = True
+        self.drag_data: dict | None = None
+        self.palette_filter = ""
+        self.clipboard: dict | None = None
+        self.settings = SettingsStore()
+        self.recent_projects = RecentProjects()
+        saved = self.settings.load()
+        saved_geometry = saved.get("geometry")
+        if isinstance(saved_geometry, str):
+            self.geometry(saved_geometry)
+        self.component_registry = standard_component_registry()
+        self.active_screen = "Main Screen"
+        self.bind("<Control-s>", lambda event: self.save_project())
+        self.bind("<Control-z>", lambda event: self.undo())
+        self.bind("<Control-y>", lambda event: self.redo())
+        self.bind("<Control-c>", lambda event: self.copy_selected())
+        self.bind("<Control-v>", lambda event: self.paste_selected())
+        self.bind("<Delete>", lambda event: self.delete_selected())
+        self.protocol("WM_DELETE_WINDOW", self.close_application)
+
+        self._configure_styles()
+        self._build_menu()
+        self._build_layout()
+        self._record_initial_state()
+        self._refresh_all()
+
+    def _configure_styles(self) -> None:
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(".", background="#111827", foreground="#e5e7eb", font=("Segoe UI", 10))
+        style.configure("TFrame", background="#111827")
+        style.configure("TLabel", background="#111827", foreground="#cbd5e1")
+        style.configure("TNotebook", background="#111827", borderwidth=0)
+        style.configure("TNotebook.Tab", background="#1f2937", foreground="#94a3b8", padding=(12, 7))
+        style.map("TNotebook.Tab", background=[("selected", "#334155")], foreground=[("selected", "#f8fafc")])
+        style.configure("Tool.TButton", background="#1f2937", foreground="#e5e7eb", padding=6)
+        style.configure("Primary.TButton", background="#2563eb", foreground="#ffffff", padding=7)
+        style.configure("Dark.TEntry", fieldbackground="#0f172a", foreground="#e5e7eb", insertcolor="#e5e7eb")
+        style.configure("Dark.TCombobox", fieldbackground="#0f172a", foreground="#e5e7eb")
+
+    def _build_menu(self) -> None:
+        menubar = tk.Menu(self, bg="#111827", fg="#e5e7eb", activebackground="#334155", activeforeground="#ffffff")
+        menus = {
+            "File": [("New Project", self.new_project), ("Open Project...", self.open_project),
+                     ("Save Project", self.save_project), ("Save Project As...", self.save_project_as),
+                     ("Export Runtime...", self.export_runtime)],
+            "Edit": [("Undo", self.undo), ("Redo", self.redo), ("Duplicate", self.duplicate_selected),
+                     ("Delete", self.delete_selected)],
+            "View": [("Toggle Grid", self.toggle_grid), ("Zoom In", lambda: self.set_zoom(0.1)),
+                     ("Zoom Out", lambda: self.set_zoom(-0.1))],
+            "Insert": [],
+            "Project": [("Preview", self.preview_project), ("Run Runtime", self.preview_project)],
+            "Runtime": [("Start Simulation", self.preview_project), ("Stop", self.log_status)],
+            "Tools": [("Validate Project", self.validate_project),
+                      ("Tag Browser", self.show_tag_browser),
+                      ("Alarm Dashboard", self.show_alarm_dashboard),
+                      ("Stations", self.show_station_manager),
+                      ("Connection Health", self.show_connection_health),
+                      ("Runtime Diagnostics", self.show_runtime_diagnostics)],
+            "Help": [("Documentation", self.show_help), ("About", self.show_about)],
+        }
+        for title, items in menus.items():
+            menu = tk.Menu(menubar, tearoff=0, bg="#111827", fg="#e5e7eb", activebackground="#334155")
+            for label, command in items:
+                menu.add_command(label=label, command=command)
+            if not items:
+                menu.add_command(label="Component", command=lambda: self.log_status("Use the component palette"))
+            menubar.add_cascade(label=title, menu=menu)
+        self.config(menu=menubar)
+
+    def _build_layout(self) -> None:
+        toolbar = tk.Frame(self, bg="#111827", height=48)
+        toolbar.pack(side="top", fill="x")
+        toolbar.pack_propagate(False)
+        brand = tk.Label(toolbar, text="◆  TKINTER STUDIO", bg="#111827", fg="#60a5fa",
+                         font=("Segoe UI", 11, "bold"), padx=12)
+        brand.pack(side="left")
+        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=8, pady=8)
+        for text, command in [
+            ("Save", self.save_project), ("Undo", self.undo), ("Redo", self.redo),
+            ("Preview", self.preview_project), ("Export", self.export_runtime),
+            ("Run", self.preview_project),
+        ]:
+            b = ttk.Button(toolbar, text=text, style="Tool.TButton", command=command)
+            b.pack(side="left", padx=3, pady=7)
+
+        workspace = tk.PanedWindow(self, orient="horizontal", bg="#090e18", sashwidth=5,
+                                   sashrelief="flat", showhandle=False)
+        workspace.pack(fill="both", expand=True)
+
+        left = tk.Frame(workspace, bg="#111827", width=238)
+        workspace.add(left, minsize=210)
+        self._build_left(left)
+
+        center = tk.Frame(workspace, bg="#090e18")
+        workspace.add(center, minsize=500)
+        self._build_center(center)
+
+        right = tk.Frame(workspace, bg="#111827", width=292)
+        workspace.add(right, minsize=250)
+        self._build_right(right)
+
+        status = tk.Frame(self, bg="#0c1220", height=26)
+        status.pack(side="bottom", fill="x")
+        status.pack_propagate(False)
+        self.status_label = tk.Label(status, text="READY", bg="#0c1220", fg="#64748b",
+                                     font=("Segoe UI", 9), anchor="w", padx=10)
+        self.status_label.pack(side="left", fill="x", expand=True)
+        self.zoom_label = tk.Label(status, text="100%", bg="#0c1220", fg="#64748b",
+                                   font=("Segoe UI", 9), padx=12)
+        self.zoom_label.pack(side="right")
+
+    def _build_left(self, parent: tk.Frame) -> None:
+        notebook = ttk.Notebook(parent)
+        notebook.pack(fill="both", expand=True)
+
+        palette = ttk.Frame(notebook)
+        explorer = ttk.Frame(notebook)
+        notebook.add(palette, text="Components")
+        notebook.add(explorer, text="Hierarchy")
+
+        search = ttk.Entry(palette, style="Dark.TEntry")
+        search.pack(fill="x", padx=8, pady=8)
+        search.insert(0, "Search components")
+        search.bind("<FocusIn>", lambda e: search.delete(0, "end") if search.get() == "Search components" else None)
+        search.bind("<KeyRelease>", lambda e: self._render_palette(palette, search.get()))
+
+        self.palette_container = tk.Frame(palette, bg="#111827")
+        self.palette_container.pack(fill="both", expand=True)
+        self._render_palette(palette, "")
+
+        tk.Label(explorer, text="PROJECT OBJECTS", bg="#111827", fg="#64748b",
+                 font=("Segoe UI", 9, "bold"), anchor="w", padx=8).pack(fill="x", pady=(8, 4))
+        self.tree = ttk.Treeview(explorer, show="tree", selectmode="browse")
+        self.tree.pack(fill="both", expand=True, padx=6, pady=4)
+        self.tree.bind("<<TreeviewSelect>>", self._tree_selected)
+
+    def _render_palette(self, palette: ttk.Frame, query: str) -> None:
+        for child in self.palette_container.winfo_children():
+            child.destroy()
+        q = query.lower().strip() if query != "Search components" else ""
+        for category, items in PALETTE:
+            filtered = [item for item in items if q in item.lower()]
+            if not filtered:
+                continue
+            header = tk.Label(self.palette_container, text=category, bg="#111827", fg="#64748b",
+                              font=("Segoe UI", 8, "bold"), anchor="w", padx=10)
+            header.pack(fill="x", pady=(6, 2))
+            grid = tk.Frame(self.palette_container, bg="#111827")
+            grid.pack(fill="x", padx=6)
+            for i, item in enumerate(filtered):
+                b = tk.Button(grid, text=item, bg="#1f2937", fg="#dbeafe", relief="flat",
+                              activebackground="#334155", activeforeground="#ffffff",
+                              font=("Segoe UI", 9), height=2,
+                              command=lambda name=item: self.add_component(name))
+                b.grid(row=i // 2, column=i % 2, sticky="nsew", padx=3, pady=3)
+            grid.columnconfigure(0, weight=1)
+            grid.columnconfigure(1, weight=1)
+
+    def _build_center(self, parent: tk.Frame) -> None:
+        self.screen_tabs = ttk.Notebook(parent)
+        self.screen_tabs.pack(fill="x")
+        self._refresh_screen_tabs()
+        self.screen_tabs.bind("<<NotebookTabChanged>>", self._screen_tab_changed)
+
+        canvas_bar = tk.Frame(parent, bg="#090e18", height=34)
+        canvas_bar.pack(fill="x")
+        for label in ["DESIGN", "PREVIEW", "SIMULATION"]:
+            tk.Label(canvas_bar, text=label, bg="#090e18",
+                     fg="#60a5fa" if label == "DESIGN" else "#64748b",
+                     font=("Segoe UI", 8, "bold"), padx=12).pack(side="left", pady=8)
+
+        viewport = tk.Frame(parent, bg="#090e18")
+        viewport.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(viewport, bg="#090e18", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True, padx=18, pady=12)
+        self.canvas.bind("<Button-1>", self._canvas_click)
+        self.canvas.bind("<B1-Motion>", self._canvas_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
+        self.canvas.bind("<Configure>", lambda e: self._draw_canvas())
+
+        bottom = ttk.Notebook(parent, height=150)
+        bottom.pack(fill="x", side="bottom")
+        console = ttk.Frame(bottom)
+        bottom.add(console, text="Console")
+        bottom.add(ttk.Frame(bottom), text="Validation")
+        bottom.add(ttk.Frame(bottom), text="Logs")
+        self.console = tk.Text(console, bg="#090e18", fg="#94a3b8", insertbackground="#94a3b8",
+                               relief="flat", font=("Consolas", 9), height=7)
+        self.console.pack(fill="both", expand=True)
+
+    def _build_right(self, parent: tk.Frame) -> None:
+        notebook = ttk.Notebook(parent)
+        notebook.pack(fill="both", expand=True)
+        properties = ttk.Frame(notebook)
+        notebook.add(properties, text="Properties")
+        notebook.add(ttk.Frame(notebook), text="Events")
+        notebook.add(ttk.Frame(notebook), text="Bindings")
+
+        tk.Label(properties, text="GENERAL", bg="#111827", fg="#64748b",
+                 font=("Segoe UI", 9, "bold"), anchor="w", padx=10).pack(fill="x", pady=(8, 2))
+        self.inspector = tk.Frame(properties, bg="#111827")
+        self.inspector.pack(fill="x")
+
+    def _record_initial_state(self) -> None:
+        self.undo_stack = []
+        self.redo_stack = []
+
+    def _snapshot_before_change(self) -> None:
+        state = copy.deepcopy(self.project.snapshot())
+        if not self.undo_stack or self.undo_stack[-1] != state:
+            self.undo_stack.append(state)
+            if len(self.undo_stack) > 100:
+                self.undo_stack.pop(0)
+        self.redo_stack.clear()
+
+    def _refresh_all(self) -> None:
+        self._refresh_tree()
+        self._refresh_inspector()
+        self._draw_canvas()
+        if hasattr(self, "screen_tabs"):
+            self._refresh_screen_tabs()
+
+    def _refresh_screen_tabs(self) -> None:
+        if not hasattr(self, "screen_tabs"):
+            return
+        for tab in self.screen_tabs.tabs():
+            self.screen_tabs.forget(tab)
+        for screen in self.project.screens:
+            frame = ttk.Frame(self.screen_tabs)
+            self.screen_tabs.add(frame, text=screen["name"])
+        frame = ttk.Frame(self.screen_tabs)
+        self.screen_tabs.add(frame, text="+")
+
+    def _screen_tab_changed(self, event=None) -> None:
+        tab_id = self.screen_tabs.select()
+        if not tab_id:
+            return
+        name = self.screen_tabs.tab(tab_id, "text")
+        if name == "+":
+            name = f"Screen {len(self.project.screens)+1}"
+            self.project.add_screen(name)
+            self.active_screen = name
+            self._refresh_screen_tabs()
+            self.screen_tabs.select(len(self.project.screens)-1)
+            self._refresh_all()
+            return
+        self.active_screen = name
+        self.selected_id = None
+        self._refresh_tree()
+        self._draw_canvas()
+
+    def _refresh_tree(self) -> None:
+        if not hasattr(self, "tree"):
+            return
+        self.tree.delete(*self.tree.get_children())
+        app = self.tree.insert("", "end", text="Application", open=True)
+        screen = self.tree.insert(app, "end", text=self.active_screen, open=True)
+        active_ids = self._active_component_ids()
+        for component in self.project.components:
+            if active_ids is not None and component["id"] not in active_ids:
+                continue
+            item = self.tree.insert(screen, "end", text=component["name"], tags=(component["id"],))
+            if component["id"] == self.selected_id:
+                self.tree.selection_set(item)
+
+    def _tree_selected(self, event=None) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            return
+        tags = self.tree.item(selection[0], "tags")
+        if tags:
+            self.selected_id = tags[0]
+            self._refresh_inspector()
+            self._draw_canvas()
+
+    def _get_selected(self) -> dict | None:
+        return next((c for c in self.project.components if c["id"] == self.selected_id), None)
+
+    def _active_component_ids(self) -> set[str] | None:
+        for screen in self.project.screens:
+            if screen.get("name") == self.active_screen:
+                components = screen.get("components", [])
+                if isinstance(components, list):
+                    ids = {item.get("id") if isinstance(item, dict) else item for item in components}
+                    ids.discard(None)
+                    return ids
+        return None
+
+    def _refresh_inspector(self) -> None:
+        for child in self.inspector.winfo_children():
+            child.destroy()
+        component = self._get_selected()
+        if not component:
+            tk.Label(self.inspector, text="No component selected", bg="#111827",
+                     fg="#64748b", anchor="w", padx=12).pack(fill="x", pady=12)
+            return
+
+        fields = [
+            ("Name", "name", component["name"]),
+            ("X", "x", component["x"]),
+            ("Y", "y", component["y"]),
+            ("Width", "w", component["w"]),
+            ("Height", "h", component["h"]),
+            ("Text", "text", component["props"].get("text", "")),
+        ]
+        for label, key, value in fields:
+            row = tk.Frame(self.inspector, bg="#111827")
+            row.pack(fill="x", padx=10, pady=3)
+            tk.Label(row, text=label, bg="#111827", fg="#94a3b8", width=10,
+                     anchor="w", font=("Segoe UI", 9)).pack(side="left")
+            entry = ttk.Entry(row, style="Dark.TEntry")
+            entry.insert(0, str(value))
+            entry.pack(side="right", fill="x", expand=True)
+            entry.bind("<FocusOut>", lambda e, k=key, c=component: self._apply_property(e.widget.get(), k, c))
+            entry.bind("<Return>", lambda e, k=key, c=component: self._apply_property(e.widget.get(), k, c))
+
+        tk.Label(self.inspector, text="APPEARANCE", bg="#111827", fg="#64748b",
+                 font=("Segoe UI", 9, "bold"), anchor="w", padx=10).pack(fill="x", pady=(12, 4))
+        for label, key in [("Text color", "text_color"), ("Background", "bg"), ("Border", "outline")]:
+            row = tk.Frame(self.inspector, bg="#111827")
+            row.pack(fill="x", padx=10, pady=3)
+            tk.Label(row, text=label, bg="#111827", fg="#94a3b8", width=10,
+                     anchor="w", font=("Segoe UI", 9)).pack(side="left")
+            color = component["props"].get(key, "#334155")
+            sample = tk.Canvas(row, width=34, height=22, bg="#111827", highlightthickness=0)
+            sample.create_rectangle(2, 2, 32, 20, fill=color, outline="#64748b")
+            sample.pack(side="right")
+
+        behavior = tk.Frame(self.inspector, bg="#111827")
+        behavior.pack(fill="x", padx=10, pady=10)
+        for label, key in [("Enabled", "enabled"), ("Visible", "visible"), ("Locked", "locked")]:
+            var = tk.BooleanVar(value=component["props"].get(key, True))
+            cb = tk.Checkbutton(behavior, text=label, variable=var, bg="#111827", fg="#cbd5e1",
+                                selectcolor="#1f2937", activebackground="#111827",
+                                activeforeground="#ffffff", command=lambda k=key, v=var, c=component:
+                                self._set_prop(k, v.get(), c))
+            cb.pack(side="left", padx=(0, 8))
+
+    def _apply_property(self, value: str, key: str, component: dict) -> None:
+        self._snapshot_before_change()
+        old = copy.deepcopy(component)
+        try:
+            if key in ("x", "y", "w", "h"):
+                component[key] = max(0, int(value))
+            elif key == "name":
+                component["name"] = value
+            elif key == "text":
+                component["props"]["text"] = value
+            else:
+                return
+        except ValueError:
+            return
+        if old != component:
+            self._snapshot_before_change()
+            self._refresh_all()
+
+    def _set_prop(self, key: str, value: bool, component: dict) -> None:
+        self._snapshot_before_change()
+        component["props"][key] = value
+        self._draw_canvas()
+
+    def _draw_canvas(self) -> None:
+        self.canvas.delete("all")
+        cw = self.canvas.winfo_width()
+        ch = self.canvas.winfo_height()
+        pw = int(self.project.width * self.zoom)
+        ph = int(self.project.height * self.zoom)
+        ox = max(18, (cw - pw) // 2)
+        oy = max(18, (ch - ph) // 2)
+
+        if self.grid_visible:
+            step = 20
+            for x in range(ox, ox + pw, step):
+                self.canvas.create_line(x, oy, x, oy + ph, fill="#111827", width=1)
+            for y in range(oy, oy + ph, step):
+                self.canvas.create_line(ox, y, ox + pw, y, fill="#111827", width=1)
+
+        self.canvas.create_rectangle(ox, oy, ox + pw, oy + ph, fill="#0d1524",
+                                     outline="#334155", width=1)
+        active_ids = self._active_component_ids()
+        for component in self.project.components:
+            if active_ids is not None and component["id"] not in active_ids:
+                continue
+            if component["props"].get("visible", True):
+                self._render_component(component, ox, oy)
+
+    def _render_component(self, c: dict, ox: int, oy: int) -> None:
+        z = self.zoom
+        x, y, w, h = (int(c["x"] * z + ox), int(c["y"] * z + oy),
+                      int(c["w"] * z), int(c["h"] * z))
+        typ = c["type"]
+        props = c["props"]
+        selected = c["id"] == self.selected_id
+        enabled = props.get("enabled", True)
+
+        if typ in ("Panel", "Frame"):
+            bg = props.get("bg", "#1e293b")
+            self.canvas.create_rectangle(x, y, x + w, y + h, fill=bg,
+                                         outline=props.get("outline", "#334155"), width=1)
+        elif typ == "Label":
+            color = props.get("text_color", "#cbd5e1")
+            if not enabled:
+                color = "#64748b"
+            self.canvas.create_text(x + 8, y + h // 2, text=props.get("text", c["name"]),
+                                    fill=color, anchor="w",
+                                    font=("Segoe UI", max(8, int(props.get("font_size", 11) * z)),
+                                          "bold" if props.get("bold") else "normal"))
+        elif typ == "Button":
+            bg = "#2563eb" if enabled else "#334155"
+            self.canvas.create_rectangle(x, y, x + w, y + h, fill=bg, outline="#60a5fa")
+            self.canvas.create_text(x + w // 2, y + h // 2, text=props.get("text", c["name"]),
+                                    fill="#ffffff", font=("Segoe UI", 10, "bold"))
+        elif typ == "Entry":
+            self.canvas.create_rectangle(x, y, x + w, y + h, fill="#111827", outline="#475569")
+            self.canvas.create_text(x + 10, y + h // 2, text=props.get("text", c["name"]),
+                                    fill="#94a3b8", anchor="w")
+        elif typ in ("Indicator", "RGB Indicator"):
+            color = props.get("on_color", "#22c55e") if props.get("state", True) else props.get("off_color", "#475569")
+            r = min(w, h) // 3
+            cx, cy = x + r + 6, y + h // 2
+            self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, fill=color, outline="#86efac" if props.get("state") else "#334155")
+            self.canvas.create_text(x + r * 2 + 12, cy, text=props.get("text", c["name"]),
+                                    fill="#cbd5e1", anchor="w", font=("Segoe UI", 9, "bold"))
+        elif typ in ("Gauge", "Linear Gauge"):
+            self._render_gauge(x, y, w, h, c)
+        elif typ in ("Line Graph", "Cartesian Graph", "Trend"):
+            self._render_graph(x, y, w, h, c)
+        elif typ in ("Motor", "Pump"):
+            color = props.get("on_color", "#22c55e") if props.get("state") else "#475569"
+            cx, cy = x + w // 2, y + h // 2
+            self.canvas.create_rectangle(x + 18, y + 28, x + w - 18, y + h - 28,
+                                         fill="#1e293b", outline=color, width=2)
+            self.canvas.create_oval(cx-28, cy-28, cx+28, cy+28, fill="#334155", outline=color, width=3)
+            self.canvas.create_line(cx-12, cy, cx+12, cy, fill=color, width=3)
+            self.canvas.create_text(cx, y+h-10, text=props.get("text", c["name"]),
+                                    fill="#cbd5e1", font=("Segoe UI", 9, "bold"))
+        elif typ == "Tank":
+            value = props.get("value", 50)
+            level = max(0, min(100, value))
+            self.canvas.create_rectangle(x+20, y+18, x+w-20, y+h-18,
+                                         outline="#64748b", width=2)
+            liquid_h = int((h-36)*level/100)
+            self.canvas.create_rectangle(x+22, y+h-20-liquid_h, x+w-22, y+h-20,
+                                         fill="#0ea5e9", outline="")
+            self.canvas.create_text(x+w//2, y+h//2, text=f"{level}{props.get('unit', '%')}",
+                                    fill="#f8fafc", font=("Segoe UI", 16, "bold"))
+            self.canvas.create_text(x+w//2, y+h-8, text=props.get("text", c["name"]),
+                                    fill="#94a3b8", font=("Segoe UI", 8, "bold"))
+        elif typ == "Annunciator":
+            bg = "#7c2d12" if props.get("active") else "#1e293b"
+            self.canvas.create_rectangle(x, y, x+w, y+h, fill=bg, outline="#fb923c", width=1)
+            self.canvas.create_oval(x+14, y+h//2-7, x+28, y+h//2+7,
+                                    fill="#f97316", outline="")
+            self.canvas.create_text(x+38, y+h//2, text=props.get("text", c["name"]),
+                                    fill="#fed7aa", anchor="w", font=("Segoe UI", 9, "bold"))
+        else:
+            self.canvas.create_rectangle(x, y, x+w, y+h, fill="#1e293b", outline="#475569")
+            self.canvas.create_text(x+w//2, y+h//2, text=props.get("text", c["name"]),
+                                    fill="#94a3b8", font=("Segoe UI", 9))
+
+        if selected:
+            self.canvas.create_rectangle(x-3, y-3, x+w+3, y+h+3, outline="#60a5fa",
+                                         width=2, dash=(4, 3))
+            for rx, ry in ((x-5,y-5),(x+w+5,y-5),(x-5,y+h+5),(x+w+5,y+h+5)):
+                self.canvas.create_rectangle(rx-4, ry-4, rx+4, ry+4,
+                                             fill="#60a5fa", outline="#eff6ff")
+
+    def _render_gauge(self, x: int, y: int, w: int, h: int, c: dict) -> None:
+        props = c["props"]
+        cx, cy = x + w // 2, y + h // 2 + 12
+        r = min(w, h) // 2 - 25
+        value = props.get("value", 50)
+        self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, outline="#334155", width=12)
+        import math
+        start = 225
+        extent = -270 * max(0, min(100, value)) / 100
+        color = "#22c55e" if value < 70 else "#f97316" if value < 85 else "#ef4444"
+        self.canvas.create_arc(cx-r, cy-r, cx+r, cy+r, start=start, extent=extent,
+                               style="arc", outline=color, width=12)
+        angle = math.radians(start + extent)
+        px = cx + r * 0.78 * math.cos(angle)
+        py = cy - r * 0.78 * math.sin(angle)
+        self.canvas.create_line(cx, cy, px, py, fill="#f8fafc", width=3)
+        self.canvas.create_oval(cx-5, cy-5, cx+5, cy+5, fill="#f8fafc", outline="")
+        self.canvas.create_text(cx, y+h-38, text=str(value)+props.get("unit", ""),
+                                fill="#f8fafc", font=("Segoe UI", 18, "bold"))
+        self.canvas.create_text(cx, y+16, text=props.get("text", c["name"]),
+                                fill="#94a3b8", font=("Segoe UI", 9, "bold"))
+
+    def _render_graph(self, x: int, y: int, w: int, h: int, c: dict) -> None:
+        props = c["props"]
+        self.canvas.create_rectangle(x+8, y+8, x+w-8, y+h-8, fill="#111827", outline="#334155")
+        gx, gy, gw, gh = x+32, y+28, w-48, h-52
+        for i in range(4):
+            yy = gy + i * gh // 3
+            self.canvas.create_line(gx, yy, gx+gw, yy, fill="#1e293b")
+        points = []
+        values = [54,58,52,64,62,68,66,73,70,76,71,74]
+        for i, value in enumerate(values):
+            px = gx + i * gw // (len(values)-1)
+            py = gy + gh - int((value-40)/40*gh)
+            points.extend((px, py))
+        self.canvas.create_line(points, fill="#38bdf8", width=2, smooth=True)
+        self.canvas.create_text(x+16, y+16, text=props.get("text", c["name"]),
+                                fill="#94a3b8", anchor="w", font=("Segoe UI", 8, "bold"))
+
+    def _canvas_click(self, event: tk.Event) -> None:
+        cw = self.canvas.winfo_width()
+        pw = int(self.project.width * self.zoom)
+        ox = max(18, (cw-pw)//2)
+        oy = 18
+        hit = None
+        for c in reversed(self.project.components):
+            x1, y1 = c["x"]*self.zoom+ox, c["y"]*self.zoom+oy
+            x2, y2 = x1+c["w"]*self.zoom, y1+c["h"]*self.zoom
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                hit = c
+                break
+        if hit:
+            self.selected_id = hit["id"]
+            self.drag_data = {"id": hit["id"], "x": event.x, "y": event.y,
+                              "ox": hit["x"], "oy": hit["y"]}
+            self._snapshot_before_change()
+        else:
+            self.selected_id = None
+        self._refresh_all()
+
+    def _canvas_drag(self, event: tk.Event) -> None:
+        if not self.drag_data:
+            return
+        c = next((c for c in self.project.components if c["id"] == self.drag_data["id"]), None)
+        if not c or c["props"].get("locked"):
+            return
+        dx = int((event.x-self.drag_data["x"])/self.zoom)
+        dy = int((event.y-self.drag_data["y"])/self.zoom)
+        c["x"] = max(0, min(self.project.width-c["w"], self.drag_data["ox"]+dx))
+        c["y"] = max(0, min(self.project.height-c["h"], self.drag_data["oy"]+dy))
+        self._draw_canvas()
+        self._refresh_inspector()
+
+    def _canvas_release(self, event: tk.Event) -> None:
+        self.drag_data = None
+
+    def add_component(self, type_name: str) -> None:
+        self._snapshot_before_change()
+        component_id = f"{type_name.lower().replace(' ', '-')}-{len(self.project.components)+1}"
+        try:
+            component = self.component_registry.create(type_name, component_id)
+        except KeyError:
+            component = {
+                "id": component_id,
+                "type": type_name,
+                "name": type_name,
+                "x": 220,
+                "y": 220,
+                "w": 180,
+                "h": 52,
+                "props": {"text": type_name, "enabled": True, "visible": True, "locked": False},
+            }
+        self.project.components.append(component)
+        for screen in self.project.screens:
+            if screen.get("name") == self.active_screen:
+                screen_ids = screen.setdefault("components", [])
+                if isinstance(screen_ids, list):
+                    screen_ids.append(component["id"])
+        self.selected_id = component_id
+        self._refresh_all()
+        self.log_status(f"Added {type_name}")
+
+    def delete_selected(self) -> None:
+        if not self.selected_id:
+            return
+        self._snapshot_before_change()
+        self.project.components = [c for c in self.project.components if c["id"] != self.selected_id]
+        for screen in self.project.screens:
+            screen["components"] = [
+                item for item in screen.get("components", [])
+                if (item.get("id") if isinstance(item, dict) else item) != self.selected_id
+            ]
+        self.selected_id = None
+        self._refresh_all()
+
+    def duplicate_selected(self) -> None:
+        component = self._get_selected()
+        if not component:
+            return
+        self._snapshot_before_change()
+        duplicate = copy.deepcopy(component)
+        duplicate["id"] = f"{component['type'].lower().replace(' ', '-')}-{len(self.project.components)+1}"
+        duplicate["name"] = component["name"] + " Copy"
+        duplicate["x"] += 20
+        duplicate["y"] += 20
+        self.project.components.append(duplicate)
+        for screen in self.project.screens:
+            if screen.get("name") == self.active_screen:
+                screen.setdefault("components", []).append(duplicate["id"])
+        self.selected_id = duplicate["id"]
+        self._refresh_all()
+
+    def copy_selected(self) -> None:
+        component = self._get_selected()
+        if component:
+            self.clipboard = copy.deepcopy(component)
+            self.log_status(f"Copied {component['name']}")
+
+    def paste_selected(self) -> None:
+        if not self.clipboard:
+            self.log_status("Clipboard is empty")
+            return
+        self._snapshot_before_change()
+        pasted = copy.deepcopy(self.clipboard)
+        pasted["id"] = f"{pasted['type'].lower().replace(' ', '-')}-{len(self.project.components)+1}"
+        pasted["name"] = pasted["name"] + " Copy"
+        pasted["x"] = min(self.project.width - pasted["w"], pasted["x"] + 20)
+        pasted["y"] = min(self.project.height - pasted["h"], pasted["y"] + 20)
+        self.project.components.append(pasted)
+        for screen in self.project.screens:
+            if screen.get("name") == self.active_screen:
+                screen.setdefault("components", []).append(pasted["id"])
+        self.selected_id = pasted["id"]
+        self.clipboard = copy.deepcopy(pasted)
+        self._refresh_all()
+        self.log_status(f"Pasted {pasted['name']}")
+
+    def undo(self) -> None:
+        if not self.undo_stack:
+            self.log_status("Nothing to undo")
+            return
+        self.redo_stack.append(copy.deepcopy(self.project.snapshot()))
+        state = self.undo_stack.pop()
+        self.project.restore(state)
+        self._refresh_all()
+        self.log_status("Undo")
+
+    def redo(self) -> None:
+        if not self.redo_stack:
+            self.log_status("Nothing to redo")
+            return
+        state = self.redo_stack.pop()
+        self.undo_stack.append(copy.deepcopy(self.project.snapshot()))
+        self.project.restore(state)
+        self._refresh_all()
+        self.log_status("Redo")
+
+    def set_zoom(self, delta: float) -> None:
+        self.zoom = max(0.5, min(1.5, round(self.zoom + delta, 1)))
+        self.zoom_label.config(text=f"{int(self.zoom*100)}%")
+        self._draw_canvas()
+
+    def toggle_grid(self) -> None:
+        self.grid_visible = not self.grid_visible
+        self._draw_canvas()
+
+    def new_project(self) -> None:
+        self.project = Project()
+        self.project.components = []
+        self.project.screens = [{"name": "Main Screen", "components": []}]
+        self.active_screen = "Main Screen"
+        self.selected_id = None
+        self.undo_stack = [copy.deepcopy(self.project.snapshot())]
+        self.redo_stack.clear()
+        self._refresh_all()
+        self.log_status("New project")
+
+    def open_project(self) -> None:
+        path = filedialog.askopenfilename(filetypes=[("Tkinter Studio project", "*.tksp"), ("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            from core.project_loader import load_project
+            self.project = load_project(path)
+            self.selected_id = self.project.components[0]["id"] if self.project.components else None
+            self._record_initial_state()
+            self.recent_projects.add(path)
+            self._refresh_all()
+            self.log_status(f"Opened {path}")
+        except Exception as exc:
+            messagebox.showerror("Open failed", str(exc))
+
+    def save_project(self) -> None:
+        path = getattr(self, "_project_path", None)
+        if not path:
+            path = filedialog.asksaveasfilename(defaultextension=".tksp",
+                                                filetypes=[("Tkinter Studio project", "*.tksp")])
+        if not path:
+            return
+        self._project_path = path
+        from core.project_saver import save_project
+        save_project(self.project, path)
+        self.recent_projects.add(path)
+        self.log_status(f"Saved {path}")
+
+    def save_project_as(self) -> None:
+        path = filedialog.asksaveasfilename(defaultextension=".tksp",
+                                            filetypes=[("Tkinter Studio project", "*.tksp")])
+        if path:
+            self._project_path = path
+            from core.project_saver import save_project
+            save_project(self.project, path)
+            self.recent_projects.add(path)
+            self.log_status(f"Saved {path}")
+
+    def export_runtime(self) -> None:
+        path = filedialog.asksaveasfilename(defaultextension=".py",
+                                            filetypes=[("Python application", "*.py")])
+        if not path:
+            return
+        from core.runtime_exporter import export_runtime
+        export_runtime(self.project, path)
+        self.log_status(f"Exported runtime to {path}")
+
+    def preview_project(self) -> None:
+        from runtime.runtime_engine import RuntimeEngine
+        runtime = RuntimeEngine()
+        errors = runtime.start(self.project)
+        if errors:
+            messagebox.showerror("Project validation failed", "\n".join(errors))
+            return
+        preview = tk.Toplevel(self)
+        preview.title(f"{self.project.name} — Runtime Preview")
+        preview.geometry(f"{self.project.width}x{self.project.height}")
+        preview.configure(bg="#0d1524")
+        canvas = tk.Canvas(preview, bg="#0d1524", highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        for c in self.project.components:
+            if not c["props"].get("visible", True):
+                continue
+            x, y, w, h = c["x"], c["y"], c["w"], c["h"]
+            p = c["props"]
+            typ = c["type"]
+            if typ == "Gauge":
+                canvas.create_oval(x+20,y+20,x+w-20,y+h-20,outline="#334155",width=10)
+                canvas.create_text(x+w//2,y+h//2,text=str(p.get("value",50))+p.get("unit",""),fill="white",font=("Segoe UI",18,"bold"))
+            elif typ in ("Motor","Pump"):
+                canvas.create_oval(x+w//2-28,y+h//2-28,x+w//2+28,y+h//2+28,fill="#334155",outline=p.get("on_color","#22c55e"),width=3)
+                canvas.create_text(x+w//2,y+h-10,text=p.get("text",c["name"]),fill="#cbd5e1")
+            elif typ == "Tank":
+                canvas.create_rectangle(x+20,y+18,x+w-20,y+h-18,outline="#64748b",width=2)
+                level=p.get("value",50)
+                lh=int((h-36)*level/100)
+                canvas.create_rectangle(x+22,y+h-20-lh,x+w-22,y+h-20,fill="#0ea5e9",outline="")
+                canvas.create_text(x+w//2,y+h//2,text=f"{level}{p.get('unit','%')}",fill="white",font=("Segoe UI",16,"bold"))
+            elif typ in ("Line Graph","Cartesian Graph","Trend"):
+                canvas.create_rectangle(x+8,y+8,x+w-8,y+h-8,fill="#111827",outline="#334155")
+                canvas.create_text(x+16,y+16,text=p.get("text",c["name"]),fill="#94a3b8",anchor="w")
+            elif typ == "Button":
+                canvas.create_rectangle(x,y,x+w,y+h,fill="#2563eb",outline="#60a5fa")
+                canvas.create_text(x+w//2,y+h//2,text=p.get("text",c["name"]),fill="white")
+            elif typ == "Indicator":
+                r=min(w,h)//3
+                cx=x+r+6
+                cy=y+h//2
+                canvas.create_oval(cx-r,cy-r,cx+r,cy+r,fill=p.get("on_color","#22c55e") if p.get("state") else p.get("off_color","#475569"))
+                canvas.create_text(cx+r+12,cy,text=p.get("text",c["name"]),fill="#cbd5e1",anchor="w")
+            elif typ == "Annunciator":
+                canvas.create_rectangle(x,y,x+w,y+h,fill="#7c2d12",outline="#fb923c")
+                canvas.create_text(x+38,y+h//2,text=p.get("text",c["name"]),fill="#fed7aa",anchor="w")
+            elif typ == "Label":
+                canvas.create_text(x+8,y+h//2,text=p.get("text",c["name"]),fill=p.get("text_color","#cbd5e1"),anchor="w")
+            else:
+                canvas.create_rectangle(x,y,x+w,y+h,fill=p.get("bg","#1e293b"),outline=p.get("outline","#334155"))
+        self.log_status("Runtime preview opened")
+
+    def validate_project(self) -> None:
+        from core.project_validator import validate_project
+        errors = validate_project(self.project)
+        if hasattr(self, "console"):
+            self.console.insert("end", "\n[VALIDATION] " + ("Project is valid" if not errors else "; ".join(errors)))
+            self.console.see("end")
+
+    def show_tag_browser(self) -> None:
+        dialog = tk.Toplevel(self)
+        dialog.title("Tag Browser")
+        dialog.geometry("620x360")
+        dialog.configure(bg="#111827")
+        search = ttk.Entry(dialog, style="Dark.TEntry")
+        search.pack(fill="x", padx=10, pady=10)
+        search.insert(0, "Search tags")
+        tree = ttk.Treeview(dialog, columns=("value", "quality", "source"), show="headings")
+        tree.heading("#0", text="Tag")
+        tree.heading("value", text="Value")
+        tree.heading("quality", text="Quality")
+        tree.heading("source", text="Source")
+        tree.column("#0", width=260)
+        tree.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        for tag_id, value in self.project.tags.items():
+            tree.insert("", "end", text=tag_id, values=(value, "GOOD", "manual"))
+
+        def refresh_tags(event=None) -> None:
+            query = search.get().strip()
+            if query == "Search tags":
+                query = ""
+            for item in tree.get_children():
+                tree.delete(item)
+            needle = query.lower()
+            for tag_id, value in self.project.tags.items():
+                if needle and needle not in tag_id.lower():
+                    continue
+                tree.insert("", "end", text=tag_id, values=(value, "GOOD", "manual"))
+
+        search.bind("<FocusIn>", lambda event: search.delete(0, "end")
+                    if search.get() == "Search tags" else None)
+        search.bind("<KeyRelease>", refresh_tags)
+
+    def show_alarm_dashboard(self) -> None:
+        dialog = tk.Toplevel(self)
+        dialog.title("Alarm Dashboard")
+        dialog.geometry("760x380")
+        dialog.configure(bg="#111827")
+
+        toolbar = tk.Frame(dialog, bg="#111827")
+        toolbar.pack(fill="x", padx=10, pady=8)
+        tk.Label(toolbar, text="ACTIVE ALARM DASHBOARD", bg="#111827", fg="#60a5fa",
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        priority_filter = ttk.Combobox(toolbar, values=("All", "1", "2", "3", "4"),
+                                       state="readonly", width=8)
+        priority_filter.set("All")
+        priority_filter.pack(side="right", padx=(6, 0))
+        tk.Label(toolbar, text="Priority", bg="#111827", fg="#94a3b8").pack(side="right")
+        tree = ttk.Treeview(dialog, columns=("priority", "state", "source"), show="headings")
+        tree.heading("#0", text="Alarm")
+        tree.heading("priority", text="Priority")
+        tree.heading("state", text="State")
+        tree.heading("source", text="Source")
+        tree.column("#0", width=280)
+        tree.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        for alarm in self.project.alarms:
+            tree.insert("", "end", text=alarm.get("name", alarm.get("alarm_id", "Alarm")),
+                        values=(alarm.get("priority", 3),
+                                alarm.get("state", "NORMAL"),
+                                alarm.get("source_tag", "")))
+
+        controls = tk.Frame(dialog, bg="#111827")
+        controls.pack(fill="x", padx=10, pady=(0, 10))
+        tk.Button(controls, text="Acknowledge", bg="#2563eb", fg="white", relief="flat",
+                  command=lambda: self._alarm_action(tree, "acknowledge")).pack(side="left", padx=(0, 6))
+        tk.Button(controls, text="Silence", bg="#7c2d12", fg="white", relief="flat",
+                  command=lambda: self._alarm_action(tree, "silence")).pack(side="left")
+
+    def _alarm_action(self, tree: ttk.Treeview, action: str) -> None:
+        selection = tree.selection()
+        if not selection:
+            self.log_status(f"Select an alarm to {action}")
+            return
+        alarm_name = tree.item(selection[0], "text")
+        self.log_status(f"{action.title()} requested for {alarm_name}")
+
+    def show_station_manager(self) -> None:
+        dialog = tk.Toplevel(self)
+        dialog.title("Operator Stations")
+        dialog.geometry("620x300")
+        dialog.configure(bg="#111827")
+        tree = ttk.Treeview(dialog, columns=("monitor", "kiosk"), show="headings")
+        tree.heading("#0", text="Station")
+        tree.heading("monitor", text="Monitor")
+        tree.heading("kiosk", text="Kiosk")
+        tree.column("#0", width=300)
+        tree.pack(fill="both", expand=True, padx=10, pady=10)
+        tree.insert("", "end", text="Station 1 - Main Console", values=("0", "Enabled"))
+
+    def show_connection_health(self) -> None:
+        dialog = tk.Toplevel(self)
+        dialog.title("Connection Health")
+        dialog.geometry("620x300")
+        dialog.configure(bg="#111827")
+        tree = ttk.Treeview(dialog, columns=("protocol", "state", "errors"), show="headings")
+        tree.heading("#0", text="Connection")
+        tree.heading("protocol", text="Protocol")
+        tree.heading("state", text="State")
+        tree.heading("errors", text="Errors")
+        tree.pack(fill="both", expand=True, padx=10, pady=10)
+        tree.insert("", "end", text="Tag Simulator", values=("Simulator", "Connected", "0"))
+
+    def show_runtime_diagnostics(self) -> None:
+        dialog = tk.Toplevel(self)
+        dialog.title("Runtime Diagnostics")
+        dialog.geometry("620x360")
+        dialog.configure(bg="#111827")
+        text = tk.Text(dialog, bg="#090e18", fg="#94a3b8", relief="flat",
+                       font=("Consolas", 9))
+        text.pack(fill="both", expand=True, padx=10, pady=10)
+        text.insert("1.0", "Runtime: READY\n"
+                           f"Tags: {len(self.project.tags)}\n"
+                           f"Alarms: {len(self.project.alarms)}\n"
+                           f"Components: {len(self.project.components)}\n"
+                           f"Screens: {len(self.project.screens)}\n"
+                           "Watchdog: OK\n")
+        text.configure(state="disabled")
+
+    def log_status(self, message: str = "Runtime stopped") -> None:
+        if hasattr(self, "console"):
+            self.console.insert("end", f"\n[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {message}")
+            self.console.see("end")
+        self.status_label.config(text=message.upper())
+
+    def show_help(self) -> None:
+        messagebox.showinfo("Documentation", "Tkinter Studio v4.6\n\nUse the Components palette to add widgets.\nSelect components on the canvas or in the hierarchy.\nUse Properties to edit names and dimensions.")
+
+    def show_about(self) -> None:
+        messagebox.showinfo("About Tkinter Studio", "Tkinter Studio v4.6\nVisual GUI and HMI Designer")
+
+    def close_application(self) -> None:
+        self.settings.save({
+            "geometry": self.geometry(),
+            "grid_visible": self.grid_visible,
+            "zoom": self.zoom,
+        })
+        self.destroy()

@@ -1,0 +1,19 @@
+{
+  "name": "Monitoring Dashboard",
+  "width": 1000,
+  "height": 600,
+  "components": [
+    {"id": "header", "type": "Panel", "name": "Header", "x": 30, "y": 20, "w": 940, "h": 70,
+     "props": {"bg": "#1e293b", "outline": "#334155", "text": "MONITORING"}},
+    {"id": "gauge", "type": "Gauge", "name": "Temperature Gauge", "x": 50, "y": 130, "w": 240, "h": 220,
+     "props": {"text": "TEMPERATURE", "value": 73, "unit": "°C", "min": 0, "max": 100}},
+    {"id": "trend", "type": "Line Graph", "name": "Temperature Trend", "x": 330, "y": 130, "w": 620, "h": 220,
+     "props": {"text": "24H TEMPERATURE TREND", "value": 73, "unit": "°C"}},
+    {"id": "status", "type": "Indicator", "name": "Connection", "x": 50, "y": 390, "w": 220, "h": 40,
+     "props": {"text": "CONNECTED", "state": true, "on_color": "#38bdf8", "off_color": "#475569"}}
+  ],
+  "tags": {
+    "plant.temperature": 73.4,
+    "plant.connected": true
+  }
+}
