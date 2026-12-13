@@ -8,7 +8,8 @@ from pathlib import Path
 import os
 import tempfile
 from typing import Any
-from core.project_migrations import migrate_project
+import uuid
+from core.project_migrations import CURRENT_SCHEMA, migrate_project
 
 
 DEFAULT_COMPONENTS = [
@@ -117,8 +118,13 @@ class Project:
             "TT100.Value": 73.4,
             "Alarm.HighTemp": True,
         }
-        self.schema_version = 1
-        self.screens = [{"name": "Main Screen", "components": copy.deepcopy(self.components)}]
+        self.schema_version = CURRENT_SCHEMA
+        self.screens = [{
+            "screen_id": self._new_screen_id(),
+            "name": "Main Screen",
+            "parent_id": None,
+            "components": copy.deepcopy(self.components),
+        }]
         self.bindings = []
         self.alarms = [
             {
@@ -142,6 +148,21 @@ class Project:
         }
         self.events = []
 
+    @staticmethod
+    def _new_screen_id() -> str:
+        return f"screen-{uuid.uuid4().hex}"
+
+    def _normalize_screens(self) -> None:
+        if not isinstance(self.screens, list):
+            return
+        for screen in self.screens:
+            if not isinstance(screen, dict):
+                continue
+            screen_id = screen.get("screen_id")
+            if not isinstance(screen_id, str) or not screen_id.strip():
+                screen["screen_id"] = self._new_screen_id()
+            screen.setdefault("parent_id", None)
+
     def snapshot(self) -> dict[str, Any]:
         return copy.deepcopy({
             "name": self.name,
@@ -164,8 +185,12 @@ class Project:
         self.height = int(data.get("height", 600))
         self.components = copy.deepcopy(data.get("components", []))
         self.tags = copy.deepcopy(data.get("tags", {}))
-        self.schema_version = int(data.get("schema_version", 1))
-        self.screens = copy.deepcopy(data.get("screens", [{"name": "Main Screen", "components": self.components}]))
+        self.schema_version = int(data.get("schema_version", CURRENT_SCHEMA))
+        self.screens = copy.deepcopy(data.get("screens", [{
+            "name": "Main Screen",
+            "components": self.components,
+        }]))
+        self._normalize_screens()
         self.bindings = copy.deepcopy(data.get("bindings", []))
         self.alarms = copy.deepcopy(data.get("alarms", []))
         self.workflows = copy.deepcopy(data.get("workflows", []))
@@ -177,19 +202,54 @@ class Project:
         }))
         self.events = copy.deepcopy(data.get("events", []))
 
-    def add_screen(self, name: str) -> dict[str, Any]:
-        screen = {"name": name, "components": []}
+    def add_screen(self, name: str, parent_id: str | None = None) -> dict[str, Any]:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Screen name is required")
+        if parent_id is not None and not any(
+            isinstance(screen, dict) and screen.get("screen_id") == parent_id
+            for screen in self.screens
+        ):
+            raise KeyError(f"Unknown parent screen: {parent_id}")
+        screen = {
+            "screen_id": self._new_screen_id(),
+            "name": name,
+            "parent_id": parent_id,
+            "components": [],
+        }
         self.screens.append(screen)
         return screen
 
     def remove_screen(self, name: str) -> bool:
         if len(self.screens) <= 1:
             return False
-        for index, screen in enumerate(self.screens):
-            if screen.get("name") == name:
-                del self.screens[index]
-                return True
-        return False
+        target = next(
+            (
+                screen for screen in self.screens
+                if isinstance(screen, dict)
+                and (screen.get("name") == name or screen.get("screen_id") == name)
+            ),
+            None,
+        )
+        if target is None:
+            return False
+        remove_ids = {target.get("screen_id")}
+        while True:
+            descendants = {
+                screen.get("screen_id")
+                for screen in self.screens
+                if isinstance(screen, dict) and screen.get("parent_id") in remove_ids
+            }
+            new_ids = descendants - remove_ids
+            if not new_ids:
+                break
+            remove_ids.update(new_ids)
+        if len(remove_ids) >= len(self.screens):
+            return False
+        self.screens = [
+            screen for screen in self.screens
+            if not isinstance(screen, dict) or screen.get("screen_id") not in remove_ids
+        ]
+        return True
 
     def save(self, path: str | Path) -> None:
         target = Path(path)

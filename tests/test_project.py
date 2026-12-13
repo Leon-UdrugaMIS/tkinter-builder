@@ -57,6 +57,7 @@ import threading
 import http.server
 import json
 from designer.layout_engine import LayoutConfig, resolve_position, grid_layout
+from designer.designer_window import DesignerWindow
 from components.component_events import ComponentEvent
 from core.cli import run as run_cli
 from contextlib import redirect_stdout, redirect_stderr
@@ -92,7 +93,7 @@ class ProjectTests(unittest.TestCase):
             before_path = root / "before.tksp"
             after_path = root / "after.tksp"
             Project().save(before_path)
-            changed = Project()
+            changed = Project.load(before_path)
             changed.name = "Updated HMI"
             changed.save(after_path)
 
@@ -168,15 +169,265 @@ class ProjectTests(unittest.TestCase):
     def test_project_validator_checks_screen_names_and_membership(self):
         project = Project()
         project.screens = [
-            {"name": "Overview", "components": ["missing-component"]},
-            {"name": "Overview", "components": [project.components[0]["id"]]},
+            {
+                "screen_id": "overview-a",
+                "name": "Overview",
+                "parent_id": None,
+                "components": ["missing-component"],
+            },
+            {
+                "screen_id": "overview-b",
+                "name": "Overview",
+                "parent_id": None,
+                "components": [project.components[0]["id"]],
+            },
         ]
         errors = validate_project(project)
-        self.assertIn("Duplicate screen name: Overview", errors)
+        self.assertFalse(any("Duplicate screen name" in error for error in errors))
         self.assertIn(
             "Screen Overview references unknown component: missing-component",
             errors,
         )
+
+    def test_nested_screens_persist_and_remove_as_a_branch(self):
+        project = Project()
+        main = project.screens[0]
+        subtab = project.add_screen("Subtab 1", parent_id=main["screen_id"])
+        child = project.add_screen("Sub-subtab 1", parent_id=subtab["screen_id"])
+        other_main = project.add_screen("Main Tab 2")
+        repeated_name = project.add_screen("Subtab 1", parent_id=other_main["screen_id"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "nested.tksp"
+            project.save(path)
+            loaded = Project.load(path)
+        loaded_subtab = next(screen for screen in loaded.screens
+                             if screen["screen_id"] == subtab["screen_id"])
+        self.assertEqual(loaded_subtab["parent_id"], main["screen_id"])
+        self.assertTrue(validate_project(loaded) == [])
+        self.assertTrue(loaded.remove_screen(subtab["screen_id"]))
+        remaining_ids = {screen["screen_id"] for screen in loaded.screens}
+        self.assertNotIn(child["screen_id"], remaining_ids)
+        self.assertIn(repeated_name["screen_id"], remaining_ids)
+
+    def test_designer_tabs_retain_nested_branch_and_add_subtab_in_place(self):
+        project = Project()
+        main_one = project.screens[0]
+        main_one["name"] = "Main Tab 1"
+        sub_one = project.add_screen("Subtab 1", parent_id=main_one["screen_id"])
+        project.add_screen("Subtab 2", parent_id=main_one["screen_id"])
+        project.add_screen("Sub-subtab 1", parent_id=sub_one["screen_id"])
+        subsub_two = project.add_screen("Sub-subtab 2", parent_id=sub_one["screen_id"])
+        main_two = project.add_screen("Main Tab 2")
+        project.add_screen("Subtab 1", parent_id=main_two["screen_id"])
+        project.add_screen("Subtab 2", parent_id=main_two["screen_id"])
+
+        class FakeWidget:
+            def __init__(self, parent=None, **kwargs):
+                self.parent = parent
+                self.kwargs = kwargs
+                self.children = []
+                if parent is not None:
+                    parent.children.append(self)
+
+            def pack(self, **kwargs):
+                pass
+
+            def destroy(self):
+                if self.parent is not None and self in self.parent.children:
+                    self.parent.children.remove(self)
+
+            def winfo_children(self):
+                return list(self.children)
+
+        class FakeNotebook(FakeWidget):
+            def __init__(self, parent=None, **kwargs):
+                super().__init__(parent, **kwargs)
+                self.entries = []
+                self.current = None
+                self.callback = None
+
+            def add(self, child, text):
+                tab_id = f"tab-{len(self.entries)}"
+                self.entries.append((tab_id, child, text))
+                if self.current is None:
+                    self.current = tab_id
+
+            def tabs(self):
+                return tuple(entry[0] for entry in self.entries)
+
+            def select(self, tab_id=None):
+                if tab_id is not None:
+                    self.current = tab_id
+                return self.current or ""
+
+            def bind(self, event_name, callback):
+                self.callback = callback
+
+            def tab(self, tab_id, option):
+                return next(entry[2] for entry in self.entries if entry[0] == tab_id)
+
+        class FakeButton(FakeWidget):
+            pass
+
+        window = DesignerWindow.__new__(DesignerWindow)
+        window.project = project
+        window.screen_tabs_container = FakeWidget()
+        window.screen_selection = {}
+        window.active_screen = main_one["name"]
+        window.active_screen_id = main_one["screen_id"]
+        window.active_screen_path = []
+        window.selected_id = None
+        window.undo_stack = []
+        window.redo_stack = []
+        window._refresh_all = lambda: window._refresh_screen_tabs()
+
+        def find_button(row, text):
+            return next(
+                child for child in row.children
+                if isinstance(child, FakeButton) and child.kwargs.get("text") == text
+            )
+
+        def select_root(screen_id):
+            notebook = window.screen_tab_rows[0]
+            tab_id = next(
+                tab_id for tab_id in notebook.tabs()
+                if notebook.tab(tab_id, "text")
+                == next(screen["name"] for screen in project.screens
+                        if screen["screen_id"] == screen_id)
+            )
+            notebook.select(tab_id)
+            notebook.callback(SimpleNamespace(widget=notebook))
+
+        with patch("designer.designer_window.tk.Frame", FakeWidget), \
+             patch("designer.designer_window.tk.Button", FakeButton), \
+             patch("designer.designer_window.ttk.Frame", FakeWidget), \
+             patch("designer.designer_window.ttk.Notebook", FakeNotebook), \
+             patch("designer.designer_window.ttk.Button", FakeButton):
+            window._refresh_screen_tabs()
+            self.assertEqual(window.active_screen_id, main_one["screen_id"])
+
+            subtabs_row = window.screen_tabs_container.children[1]
+            find_button(subtabs_row, "Subtab 1").kwargs["command"]()
+            self.assertEqual(window.active_screen_id, sub_one["screen_id"])
+            subsubtabs_row = window.screen_tabs_container.children[2]
+            find_button(subsubtabs_row, "Sub-subtab 2").kwargs["command"]()
+            self.assertEqual(window.active_screen_id, subsub_two["screen_id"])
+
+            select_root(main_two["screen_id"])
+            self.assertEqual(window.active_screen_id, main_two["screen_id"])
+            subtabs_row = window.screen_tabs_container.children[1]
+            find_button(subtabs_row, "+ Subtab").kwargs["command"]()
+            added = project.screens[-1]
+            self.assertEqual(added["parent_id"], main_two["screen_id"])
+            self.assertEqual(window.active_screen_id, added["screen_id"])
+
+            select_root(main_one["screen_id"])
+            self.assertEqual(window.active_screen_id, subsub_two["screen_id"])
+            self.assertEqual(
+                window.active_screen_path,
+                [main_one["screen_id"], sub_one["screen_id"], subsub_two["screen_id"]],
+            )
+
+    def test_adding_from_non_main_screen_keeps_new_child_selected(self):
+        project = Project()
+        main = project.screens[0]
+        subtab = project.add_screen("Subtab 1", parent_id=main["screen_id"])
+        subsubtab = project.add_screen("Sub-subtab 1", parent_id=subtab["screen_id"])
+
+        class FakeWidget:
+            def __init__(self, parent=None, **kwargs):
+                self.parent = parent
+                self.kwargs = kwargs
+                self.children = []
+                if parent is not None:
+                    parent.children.append(self)
+
+            def pack(self, **kwargs):
+                pass
+
+            def destroy(self):
+                if self.parent is not None and self in self.parent.children:
+                    self.parent.children.remove(self)
+
+            def winfo_children(self):
+                return list(self.children)
+
+        class FakeNotebook(FakeWidget):
+            def __init__(self, parent=None, **kwargs):
+                super().__init__(parent, **kwargs)
+                self.entries = []
+                self.current = None
+
+            def add(self, child, text):
+                tab_id = f"tab-{len(self.entries)}"
+                self.entries.append((tab_id, child, text))
+                if self.current is None:
+                    self.current = tab_id
+
+            def tabs(self):
+                return tuple(entry[0] for entry in self.entries)
+
+            def select(self, tab_id=None):
+                if tab_id is not None:
+                    self.current = tab_id
+                return self.current or ""
+
+            def bind(self, event_name, callback):
+                pass
+
+            def tab(self, tab_id, option):
+                return next(entry[2] for entry in self.entries if entry[0] == tab_id)
+
+        class FakeButton(FakeWidget):
+            pass
+
+        window = DesignerWindow.__new__(DesignerWindow)
+        window.project = project
+        window.screen_tabs_container = FakeWidget()
+        window.screen_selection = {
+            None: main["screen_id"],
+            main["screen_id"]: subtab["screen_id"],
+            subtab["screen_id"]: subsubtab["screen_id"],
+        }
+        window.active_screen = subsubtab["name"]
+        window.active_screen_id = subsubtab["screen_id"]
+        window.active_screen_path = []
+        window.selected_id = None
+        window.undo_stack = []
+        window.redo_stack = []
+        window._refresh_all = lambda: window._refresh_screen_tabs()
+
+        with patch("designer.designer_window.tk.Frame", FakeWidget), \
+             patch("designer.designer_window.tk.Button", FakeButton), \
+             patch("designer.designer_window.ttk.Frame", FakeWidget), \
+             patch("designer.designer_window.ttk.Notebook", FakeNotebook), \
+             patch("designer.designer_window.ttk.Button", FakeButton):
+            window._refresh_screen_tabs()
+            self.assertEqual(window.active_screen_id, subsubtab["screen_id"])
+            deepest_row = window.screen_tabs_container.children[3]
+            add_button = deepest_row.children[0]
+            self.assertEqual(add_button.kwargs["text"], "+ Subtab")
+            add_button.kwargs["command"]()
+
+        added = project.screens[-1]
+        self.assertEqual(added["parent_id"], subsubtab["screen_id"])
+        self.assertEqual(window.active_screen_id, added["screen_id"])
+        self.assertEqual(window.active_screen, added["name"])
+        self.assertEqual(
+            window.active_screen_path,
+            [main["screen_id"], subtab["screen_id"], subsubtab["screen_id"], added["screen_id"]],
+        )
+
+    def test_screen_validator_rejects_parent_cycles_and_unknown_parents(self):
+        project = Project()
+        first = project.screens[0]
+        second = project.add_screen("Second")
+        first["parent_id"] = second["screen_id"]
+        second["parent_id"] = first["screen_id"]
+        self.assertIn("Screen hierarchy contains a cycle", validate_project(project))
+        second["parent_id"] = "missing-parent"
+        self.assertIn("Screen Second references an unknown parent screen", validate_project(project))
 
     def test_project_validator_handles_malformed_screens(self):
         project = Project()
@@ -273,22 +524,43 @@ class ProjectTests(unittest.TestCase):
         }
         project.components = [home, alarm]
         project.screens = [
-            {"name": "Home", "components": [home]},
-            {"name": "Alarms", "components": ["alarm-label"]},
+            {
+                "screen_id": "screen-home",
+                "name": "Home",
+                "parent_id": None,
+                "components": [home],
+            },
+            {
+                "screen_id": "screen-alarms",
+                "name": "Alarms",
+                "parent_id": "screen-home",
+                "components": ["alarm-label"],
+            },
         ]
         screens = build_runtime_screens(project)
         self.assertEqual([[component["id"] for component in screen["components"]]
                           for screen in screens], [["home-label"], ["alarm-label"]])
+        self.assertEqual(screens[1]["parent_id"], "screen-home")
 
         class FakeRoot:
+            def __init__(self):
+                self.children = []
             def title(self, value): pass
             def geometry(self, value): pass
             def configure(self, **kwargs): pass
 
         class FakeWidget:
             def __init__(self, parent, **kwargs):
+                self.parent = parent
                 self.kwargs = kwargs
+                self.children = []
+                parent.children.append(self)
             def pack(self, **kwargs): pass
+            def destroy(self):
+                if self in self.parent.children:
+                    self.parent.children.remove(self)
+            def winfo_children(self):
+                return self.children
 
         class FakeButton(FakeWidget):
             instances = []
@@ -755,9 +1027,11 @@ class ProjectTests(unittest.TestCase):
 
     def test_project_migration_adds_schema_fields(self):
         migrated = migrate_project({"name": "Legacy", "width": 800, "height": 600})
-        self.assertEqual(migrated["schema_version"], 1)
+        self.assertEqual(migrated["schema_version"], 2)
         self.assertEqual(migrated["components"], [])
         self.assertIn("screens", migrated)
+        self.assertTrue(migrated["screens"][0]["screen_id"])
+        self.assertIsNone(migrated["screens"][0]["parent_id"])
 
     def test_runtime_export_is_syntactically_valid(self):
         project = Project()

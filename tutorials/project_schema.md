@@ -7,7 +7,7 @@
   "name": "Monitoring Dashboard",
   "width": 1000,
   "height": 600,
-  "schema_version": 1,
+  "schema_version": 2,
   "components": [],
   "screens": [],
   "tags": {},
@@ -48,13 +48,18 @@
 
 ```json
 {
+  "screen_id": "screen-1",
   "name": "Main Screen",
+  "parent_id": null,
   "components": ["temperature-gauge"]
 }
 ```
 
-Screen components may contain component IDs or component objects. The runtime
-uses the IDs to distinguish screen membership.
+`screen_id` is the stable screen identity; `parent_id` points to another
+screen's ID or is `null` for a main tab. This allows names such as `Subtab 1`
+to be reused under different main tabs. Screen components may contain
+component IDs or component objects. The runtime uses the IDs to distinguish
+screen membership.
 
 ## Tag definition
 
@@ -154,7 +159,9 @@ arbitrary executable source code.
 ## Migration rules
 
 The migration system adds missing fields and increments `schema_version`.
-It must never erase unknown fields without an explicit migration.
+Version 2 adds stable screen IDs and nullable parent IDs; existing flat
+screens migrate as top-level tabs. Unknown fields are retained unless an
+explicit migration removes them.
 
 ```python
 from core.project_migrations import migrate_project

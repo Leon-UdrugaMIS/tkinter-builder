@@ -50,6 +50,9 @@ class DesignerWindow(tk.Tk):
             self.geometry(saved_geometry)
         self.component_registry = standard_component_registry()
         self.active_screen = "Main Screen"
+        self.active_screen_id = self.project.screens[0]["screen_id"]
+        self.screen_selection: dict[str | None, str] = {}
+        self.active_screen_path: list[str] = []
         self.bind("<Control-s>", lambda event: self.save_project())
         self.bind("<Control-z>", lambda event: self.undo())
         self.bind("<Control-y>", lambda event: self.redo())
@@ -202,10 +205,9 @@ class DesignerWindow(tk.Tk):
             grid.columnconfigure(1, weight=1)
 
     def _build_center(self, parent: tk.Frame) -> None:
-        self.screen_tabs = ttk.Notebook(parent)
-        self.screen_tabs.pack(fill="x")
+        self.screen_tabs_container = tk.Frame(parent, bg="#111827")
+        self.screen_tabs_container.pack(fill="x")
         self._refresh_screen_tabs()
-        self.screen_tabs.bind("<<NotebookTabChanged>>", self._screen_tab_changed)
 
         canvas_bar = tk.Frame(parent, bg="#090e18", height=34)
         canvas_bar.pack(fill="x")
@@ -299,40 +301,152 @@ class DesignerWindow(tk.Tk):
         self.redo_stack.clear()
 
     def _refresh_all(self) -> None:
+        if hasattr(self, "screen_tabs_container"):
+            self._refresh_screen_tabs()
         self._refresh_tree()
         self._refresh_inspector()
         self._draw_canvas()
-        if hasattr(self, "screen_tabs"):
-            self._refresh_screen_tabs()
 
     def _refresh_screen_tabs(self) -> None:
-        if not hasattr(self, "screen_tabs"):
+        if not hasattr(self, "screen_tabs_container"):
             return
-        for tab in self.screen_tabs.tabs():
-            self.screen_tabs.forget(tab)
-        for screen in self.project.screens:
-            frame = ttk.Frame(self.screen_tabs)
-            self.screen_tabs.add(frame, text=screen["name"])
-        frame = ttk.Frame(self.screen_tabs)
-        self.screen_tabs.add(frame, text="+")
+        for child in self.screen_tabs_container.winfo_children():
+            child.destroy()
 
-    def _screen_tab_changed(self, event=None) -> None:
-        tab_id = self.screen_tabs.select()
-        if not tab_id:
+        self.screen_tab_rows = []
+        self.active_screen_path = []
+        roots = [
+            screen for screen in self.project.screens
+            if isinstance(screen, dict) and screen.get("parent_id") is None
+        ]
+        root_row = tk.Frame(self.screen_tabs_container, bg="#111827")
+        root_row.pack(fill="x")
+        root_tabs = ttk.Notebook(root_row)
+        root_tabs.pack(side="left", fill="x", expand=True)
+        root_tab_screens: dict[str, str] = {}
+        for screen in roots:
+            root_tabs.add(ttk.Frame(root_tabs), text=screen.get("name", "Untitled"))
+            root_tab_screens[root_tabs.tabs()[-1]] = screen["screen_id"]
+
+        selected_root_id = self.screen_selection.get(None)
+        root_ids = {screen["screen_id"] for screen in roots}
+        if selected_root_id not in root_ids and roots:
+            selected_root_id = roots[0]["screen_id"]
+        if selected_root_id is not None:
+            selected_tab = next(
+                tab_id for tab_id, screen_id in root_tab_screens.items()
+                if screen_id == selected_root_id
+            )
+            root_tabs.select(selected_tab)
+            self.screen_selection[None] = selected_root_id
+            active = next(screen for screen in roots if screen["screen_id"] == selected_root_id)
+            self.active_screen_id = selected_root_id
+            self.active_screen = active.get("name", "Untitled")
+            self.active_screen_path.append(selected_root_id)
+        root_tabs.bind(
+            "<<NotebookTabChanged>>",
+            lambda event, mapping=root_tab_screens:
+            self._screen_tab_changed(event, None, mapping),
+        )
+        ttk.Button(
+            root_row,
+            text="+ Main Tab",
+            command=lambda: self._add_screen_tab(None, 0),
+        ).pack(side="right", padx=(6, 2), pady=2)
+        self.screen_tab_rows.append(root_tabs)
+
+        parent_id = selected_root_id
+        depth = 1
+        while parent_id is not None:
+            children = [
+                screen for screen in self.project.screens
+                if isinstance(screen, dict) and screen.get("parent_id") == parent_id
+            ]
+            row = tk.Frame(self.screen_tabs_container, bg="#111827")
+            row.pack(fill="x")
+            selected_child_id = self.screen_selection.get(parent_id)
+            child_ids = {screen["screen_id"] for screen in children}
+            if selected_child_id not in child_ids:
+                self.screen_selection.pop(parent_id, None)
+                selected_child_id = None
+            for screen in children:
+                selected = screen["screen_id"] == selected_child_id
+                tk.Button(
+                    row,
+                    text=screen.get("name", "Untitled"),
+                    bg="#334155" if selected else "#1f2937",
+                    fg="#f8fafc" if selected else "#94a3b8",
+                    activebackground="#334155",
+                    activeforeground="#ffffff",
+                    relief="flat",
+                    padx=12,
+                    pady=6,
+                    command=lambda owner_id=parent_id, child_id=screen["screen_id"]:
+                    self._select_child_screen(owner_id, child_id),
+                ).pack(side="left", padx=(2, 0), pady=2)
+            ttk.Button(
+                row,
+                text="+ Subtab",
+                command=lambda owner_id=parent_id, level=depth:
+                self._add_screen_tab(owner_id, level),
+            ).pack(side="left", padx=(6, 2), pady=2)
+
+            if selected_child_id is None:
+                break
+            active = next(screen for screen in children
+                          if screen["screen_id"] == selected_child_id)
+            self.active_screen_id = selected_child_id
+            self.active_screen = active.get("name", "Untitled")
+            self.active_screen_path.append(selected_child_id)
+            parent_id = selected_child_id
+            depth += 1
+
+    def _screen_tab_changed(
+        self,
+        event: tk.Event,
+        parent_id: str | None,
+        tab_screens: dict[str, str],
+    ) -> None:
+        screen_id = tab_screens.get(event.widget.select())
+        if screen_id is None:
             return
-        name = self.screen_tabs.tab(tab_id, "text")
-        if name == "+":
-            name = f"Screen {len(self.project.screens)+1}"
-            self.project.add_screen(name)
-            self.active_screen = name
-            self._refresh_screen_tabs()
-            self.screen_tabs.select(len(self.project.screens)-1)
-            self._refresh_all()
-            return
-        self.active_screen = name
+        self.screen_selection[parent_id] = screen_id
         self.selected_id = None
-        self._refresh_tree()
-        self._draw_canvas()
+        self._refresh_all()
+
+    def _select_child_screen(self, parent_id: str, screen_id: str) -> None:
+        screen = next(
+            (item for item in self.project.screens
+             if isinstance(item, dict)
+             and item.get("screen_id") == screen_id
+             and item.get("parent_id") == parent_id),
+            None,
+        )
+        if screen is None:
+            return
+        self.screen_selection[parent_id] = screen_id
+        self.selected_id = None
+        self._refresh_all()
+
+    def _add_screen_tab(self, parent_id: str | None, depth: int) -> None:
+        siblings = [
+            screen for screen in self.project.screens
+            if isinstance(screen, dict) and screen.get("parent_id") == parent_id
+        ]
+        if parent_id is None:
+            prefix = "Main Tab"
+        elif depth == 1:
+            prefix = "Subtab"
+        elif depth == 2:
+            prefix = "Sub-subtab"
+        else:
+            prefix = f"Level {depth + 1} Tab"
+        name = f"{prefix} {len(siblings) + 1}"
+        self._snapshot_before_change()
+        screen = self.project.add_screen(name, parent_id)
+        self.screen_selection[parent_id] = screen["screen_id"]
+        self.selected_id = None
+        self._refresh_all()
 
     def _refresh_tree(self) -> None:
         if not hasattr(self, "tree"):
@@ -363,7 +477,7 @@ class DesignerWindow(tk.Tk):
 
     def _active_component_ids(self) -> set[str] | None:
         for screen in self.project.screens:
-            if screen.get("name") == self.active_screen:
+            if screen.get("screen_id") == self.active_screen_id:
                 components = screen.get("components", [])
                 if isinstance(components, list):
                     ids = {item.get("id") if isinstance(item, dict) else item for item in components}
@@ -600,7 +714,10 @@ class DesignerWindow(tk.Tk):
         ox = max(18, (cw-pw)//2)
         oy = 18
         hit = None
+        active_ids = self._active_component_ids()
         for c in reversed(self.project.components):
+            if active_ids is not None and c["id"] not in active_ids:
+                continue
             x1, y1 = c["x"]*self.zoom+ox, c["y"]*self.zoom+oy
             x2, y2 = x1+c["w"]*self.zoom, y1+c["h"]*self.zoom
             if x1 <= event.x <= x2 and y1 <= event.y <= y2:
@@ -649,7 +766,7 @@ class DesignerWindow(tk.Tk):
             }
         self.project.components.append(component)
         for screen in self.project.screens:
-            if screen.get("name") == self.active_screen:
+            if screen.get("screen_id") == self.active_screen_id:
                 screen_ids = screen.setdefault("components", [])
                 if isinstance(screen_ids, list):
                     screen_ids.append(component["id"])
@@ -682,7 +799,7 @@ class DesignerWindow(tk.Tk):
         duplicate["y"] += 20
         self.project.components.append(duplicate)
         for screen in self.project.screens:
-            if screen.get("name") == self.active_screen:
+            if screen.get("screen_id") == self.active_screen_id:
                 screen.setdefault("components", []).append(duplicate["id"])
         self.selected_id = duplicate["id"]
         self._refresh_all()
@@ -705,7 +822,7 @@ class DesignerWindow(tk.Tk):
         pasted["y"] = min(self.project.height - pasted["h"], pasted["y"] + 20)
         self.project.components.append(pasted)
         for screen in self.project.screens:
-            if screen.get("name") == self.active_screen:
+            if screen.get("screen_id") == self.active_screen_id:
                 screen.setdefault("components", []).append(pasted["id"])
         self.selected_id = pasted["id"]
         self.clipboard = copy.deepcopy(pasted)
@@ -744,7 +861,9 @@ class DesignerWindow(tk.Tk):
     def new_project(self) -> None:
         self.project = Project()
         self.project.components = []
-        self.project.screens = [{"name": "Main Screen", "components": []}]
+        self.project.screens[0]["components"] = []
+        self.screen_selection = {}
+        self.active_screen_id = self.project.screens[0]["screen_id"]
         self.active_screen = "Main Screen"
         self.selected_id = None
         self.undo_stack = [copy.deepcopy(self.project.snapshot())]
@@ -759,6 +878,15 @@ class DesignerWindow(tk.Tk):
         try:
             from core.project_loader import load_project
             self.project = load_project(path)
+            self.screen_selection = {}
+            root = next(
+                (screen for screen in self.project.screens
+                 if isinstance(screen, dict) and screen.get("parent_id") is None),
+                None,
+            )
+            if root is not None:
+                self.active_screen_id = root["screen_id"]
+                self.active_screen = root["name"]
             self.selected_id = self.project.components[0]["id"] if self.project.components else None
             self._record_initial_state()
             self.recent_projects.add(path)

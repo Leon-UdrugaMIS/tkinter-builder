@@ -278,7 +278,7 @@ A `.tksp` project stores:
   "name": "Example",
   "width": 1000,
   "height": 600,
-  "schema_version": 1,
+  "schema_version": 2,
   "components": [],
   "screens": [],
   "tags": {},
@@ -306,19 +306,24 @@ print(verify_project(loaded))
 ### Multiple screens
 
 ```python
-project.add_screen("Alarm Screen")
+main = project.screens[0]
+alarms = project.add_screen("Alarm Screen", parent_id=main["screen_id"])
+project.add_screen("Alarm Details", parent_id=alarms["screen_id"])
 project.add_screen("Settings Screen")
-print([screen["name"] for screen in project.screens])
 ```
 
-Removing a screen is only allowed while at least one screen remains.
+The first row contains main tabs. Select a main tab to show its subtabs below;
+select a subtab to reveal another row for its children. Each row has an add
+button for that level. Switching main tabs remembers the selected subtab path.
+Screen IDs and parent IDs persist in the project, so nested navigation is
+restored when the file is reopened.
 
-Each screen stores the IDs of its member components. A component belongs only
-to the screens that list it; the designer's **+** tab creates a new, empty
-screen. Runtime exports preserve these memberships and add navigation buttons
-so operators can switch between exported screens. Legacy projects that stored
-whole component records in a screen are resolved by ID to the current project
-components.
+Removing a screen is only allowed while at least one screen remains; removing
+a parent also removes its descendants. Each screen stores the IDs of its
+member components. A component belongs only to screens that list it. Runtime
+exports preserve screen membership and nested navigation. Legacy projects
+that stored whole component records in a screen are resolved by ID to current
+project components.
 
 This screen navigation is a presentation feature, not multi-monitor
 distribution. It does not configure station-specific permissions, synchronize

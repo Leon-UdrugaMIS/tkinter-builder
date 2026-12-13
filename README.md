@@ -56,7 +56,7 @@ for command details and deployment limitations.
 - Protocol adapter framework and simulator connections
 - Structured logging and alarm journal persistence
 - Project loader, saver and verifier services
-- Functional screen tabs and active-screen component filtering
+- Nested, persistent main/subtab screens with active-screen component filtering
 - PBKDF2 operator password storage
 - Centralized error reporting
 - Expanded standalone component export

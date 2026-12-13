@@ -17,12 +17,24 @@ def build_runtime_screens(project: Project) -> list[dict[str, object]]:
     }
     screens = getattr(project, "screens", None)
     if not isinstance(screens, list) or not screens:
-        return [{"name": "Main Screen", "components": list(components.values())}]
+        return [{
+            "screen_id": "screen-main",
+            "name": "Main Screen",
+            "parent_id": None,
+            "components": list(components.values()),
+        }]
 
     result = []
+    used_ids: set[str] = set()
     for index, screen in enumerate(screens, start=1):
         if not isinstance(screen, dict):
             continue
+        screen_id = screen.get("screen_id")
+        if not isinstance(screen_id, str) or not screen_id.strip() or screen_id in used_ids:
+            screen_id = f"screen-export-{index}"
+            while screen_id in used_ids:
+                screen_id += "-copy"
+        used_ids.add(screen_id)
         name = screen.get("name")
         name = name if isinstance(name, str) and name.strip() else f"Screen {index}"
         members = screen.get("components", [])
@@ -34,9 +46,19 @@ def build_runtime_screens(project: Project) -> list[dict[str, object]]:
             component = components.get(component_id) if isinstance(component_id, str) else None
             if component is not None and component not in resolved:
                 resolved.append(component)
-        result.append({"name": name, "components": resolved})
+        result.append({
+            "screen_id": screen_id,
+            "name": name,
+            "parent_id": screen.get("parent_id"),
+            "components": resolved,
+        })
 
-    return result or [{"name": "Main Screen", "components": list(components.values())}]
+    return result or [{
+        "screen_id": "screen-main",
+        "name": "Main Screen",
+        "parent_id": None,
+        "components": list(components.values()),
+    }]
 
 
 def render_runtime(project: Project) -> str:
@@ -52,26 +74,78 @@ class ExportedApp(tk.Tk):
         self.geometry("{project.width}x{project.height}")
         self.configure(bg="#0d1524")
         self.screen_data = json.loads({screens})
-        self.active_screen = 0
-        navigation = tk.Frame(self, bg="#0d1524")
-        navigation.pack(fill="x")
-        for index, screen in enumerate(self.screen_data):
-            button = tk.Button(
-                navigation,
-                text=screen["name"],
-                command=lambda selected=index: self.show_screen(selected),
-            )
-            button.pack(side="left")
+        self.screens_by_id = {{screen["screen_id"]: screen for screen in self.screen_data}}
+        self.screen_selection = {{}}
+        self.navigation = tk.Frame(self, bg="#0d1524")
+        self.navigation.pack(fill="x")
         self.canvas = tk.Canvas(self, bg="#0d1524", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
-        self.show_screen(0)
+        roots = [screen for screen in self.screen_data if screen["parent_id"] is None]
+        if roots:
+            self.show_screen(roots[0]["screen_id"])
 
-    def show_screen(self, index):
-        if not 0 <= index < len(self.screen_data):
+    def selected_screen_path(self):
+        roots = [screen for screen in self.screen_data if screen["parent_id"] is None]
+        if not roots:
+            return []
+        root_ids = [screen["screen_id"] for screen in roots]
+        selected = self.screen_selection.get(None)
+        if selected not in root_ids:
+            selected = root_ids[0]
+            self.screen_selection[None] = selected
+        path = [selected]
+        while True:
+            children = [
+                screen for screen in self.screen_data
+                if screen["parent_id"] == path[-1]
+            ]
+            selected = self.screen_selection.get(path[-1])
+            child_ids = [screen["screen_id"] for screen in children]
+            if selected not in child_ids:
+                break
+            path.append(selected)
+        return path
+
+    def render_navigation(self):
+        for child in self.navigation.winfo_children():
+            child.destroy()
+        path = self.selected_screen_path()
+        parent_id = None
+        for depth in range(len(path) + 1):
+            children = [
+                screen for screen in self.screen_data
+                if screen["parent_id"] == parent_id
+            ]
+            if not children:
+                break
+            row = tk.Frame(self.navigation, bg="#0d1524")
+            row.pack(fill="x")
+            selected_id = path[depth] if depth < len(path) else None
+            for screen in children:
+                selected = screen["screen_id"] == selected_id
+                button = tk.Button(
+                    row,
+                    text=screen["name"],
+                    bg="#334155" if selected else "#1f2937",
+                    fg="#f8fafc" if selected else "#94a3b8",
+                    relief="flat",
+                    command=lambda screen_id=screen["screen_id"]: self.show_screen(screen_id),
+                )
+                button.pack(side="left")
+            if selected_id is None:
+                break
+            parent_id = selected_id
+
+    def show_screen(self, screen_id):
+        screen = self.screens_by_id.get(screen_id)
+        if screen is None:
             return
-        self.active_screen = index
+        self.screen_selection[screen["parent_id"]] = screen_id
+        self.render_navigation()
+        active_id = self.selected_screen_path()[-1]
+        self.active_screen_id = active_id
         self.canvas.delete("all")
-        self.draw_components(self.screen_data[index]["components"])
+        self.draw_components(self.screens_by_id[active_id]["components"])
 
     def draw_components(self, components):
         canvas = self.canvas

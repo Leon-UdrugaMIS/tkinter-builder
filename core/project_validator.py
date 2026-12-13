@@ -71,7 +71,8 @@ def validate_project(project) -> list[str]:
         errors.append("Screens must be a list")
         return errors
 
-    screen_names: set[str] = set()
+    screen_ids: set[str] = set()
+    screens_by_id: dict[str, dict] = {}
     for index, screen in enumerate(screens):
         if not isinstance(screen, dict):
             errors.append(f"Screen {index + 1} must be an object")
@@ -80,10 +81,15 @@ def validate_project(project) -> list[str]:
         screen_name = screen.get("name")
         if not isinstance(screen_name, str) or not screen_name.strip():
             errors.append(f"Screen {index + 1} is missing a name")
-        elif screen_name in screen_names:
-            errors.append(f"Duplicate screen name: {screen_name}")
+
+        screen_id = screen.get("screen_id")
+        if not isinstance(screen_id, str) or not screen_id.strip():
+            errors.append(f"Screen {screen_name or index + 1} is missing a screen ID")
+        elif screen_id in screen_ids:
+            errors.append(f"Duplicate screen ID: {screen_id}")
         else:
-            screen_names.add(screen_name)
+            screen_ids.add(screen_id)
+            screens_by_id[screen_id] = screen
 
         members = screen.get("components", [])
         if not isinstance(members, list):
@@ -105,6 +111,37 @@ def validate_project(project) -> list[str]:
                 )
             else:
                 member_ids.add(component_id)
+
+    for screen_id, screen in screens_by_id.items():
+        parent_id = screen.get("parent_id")
+        screen_name = screen.get("name", screen_id)
+        if parent_id is None:
+            continue
+        if not isinstance(parent_id, str) or not parent_id.strip():
+            errors.append(f"Screen {screen_name} has an invalid parent ID")
+        elif parent_id not in screens_by_id:
+            errors.append(f"Screen {screen_name} references an unknown parent screen")
+        elif parent_id == screen_id:
+            errors.append(f"Screen {screen_name} cannot be its own parent")
+
+    reported_cycles: set[frozenset[str]] = set()
+    for start_id in screens_by_id:
+        trail: list[str] = []
+        positions: dict[str, int] = {}
+        current_id = start_id
+        while current_id in screens_by_id:
+            if current_id in positions:
+                cycle = frozenset(trail[positions[current_id]:])
+                if cycle not in reported_cycles:
+                    errors.append("Screen hierarchy contains a cycle")
+                    reported_cycles.add(cycle)
+                break
+            positions[current_id] = len(trail)
+            trail.append(current_id)
+            parent_id = screens_by_id[current_id].get("parent_id")
+            if not isinstance(parent_id, str):
+                break
+            current_id = parent_id
 
     bindings = getattr(project, "bindings", [])
     if not isinstance(bindings, list):
