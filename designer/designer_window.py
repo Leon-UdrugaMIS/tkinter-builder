@@ -601,125 +601,268 @@ class DesignerWindow(tk.Tk):
             if component["props"].get("visible", True):
                 self._render_component(component, ox, oy)
 
-    def _render_component(self, c: dict, ox: int, oy: int) -> None:
-        z = self.zoom
+    def _render_component(
+        self,
+        c: dict,
+        ox: int,
+        oy: int,
+        canvas: tk.Canvas | None = None,
+        zoom: float | None = None,
+        preview: bool = False,
+    ) -> None:
+        canvas = canvas if canvas is not None else self.canvas
+        z = self.zoom if zoom is None else zoom
         x, y, w, h = (int(c["x"] * z + ox), int(c["y"] * z + oy),
                       int(c["w"] * z), int(c["h"] * z))
         typ = c["type"]
         props = c["props"]
-        selected = c["id"] == self.selected_id
+        selected = not preview and c["id"] == self.selected_id
         enabled = props.get("enabled", True)
 
-        if typ in ("Panel", "Frame"):
+        if typ == "Notebook":
+            canvas.create_rectangle(x, y, x + w, y + h, fill=props.get("bg", "#1e293b"),
+                                    outline="#475569")
+            tab_width = max(64, min(w // 3, 120))
+            canvas.create_rectangle(x + 1, y + 1, x + tab_width, y + 29,
+                                    fill="#334155", outline="#475569")
+            canvas.create_text(x + tab_width // 2, y + 15,
+                               text=props.get("text", "Page 1"), fill="#e2e8f0")
+            canvas.create_line(x + tab_width, y + 29, x + w, y + 29, fill="#475569")
+        elif typ == "Scrollable Frame":
+            canvas.create_rectangle(x, y, x + w, y + h, fill=props.get("bg", "#1e293b"),
+                                    outline="#475569")
+            canvas.create_line(x + w - 12, y + 2, x + w - 12, y + h - 2,
+                               fill="#334155", width=8)
+            canvas.create_line(x + w - 12, y + 8, x + w - 12,
+                               y + min(h - 8, max(24, h // 3)), fill="#64748b", width=8)
+        elif typ in ("Panel", "Frame"):
             bg = props.get("bg", "#1e293b")
-            self.canvas.create_rectangle(x, y, x + w, y + h, fill=bg,
-                                         outline=props.get("outline", "#334155"), width=1)
+            canvas.create_rectangle(x, y, x + w, y + h, fill=bg,
+                                    outline=props.get("outline", "#334155"), width=1)
         elif typ == "Label":
             color = props.get("text_color", "#cbd5e1")
             if not enabled:
                 color = "#64748b"
-            self.canvas.create_text(x + 8, y + h // 2, text=props.get("text", c["name"]),
-                                    fill=color, anchor="w",
-                                    font=("Segoe UI", max(8, int(props.get("font_size", 11) * z)),
-                                          "bold" if props.get("bold") else "normal"))
+            canvas.create_text(x + 8, y + h // 2, text=props.get("text", c["name"]),
+                               fill=color, anchor="w",
+                               font=("Segoe UI", max(8, int(props.get("font_size", 11) * z)),
+                                     "bold" if props.get("bold") else "normal"))
         elif typ == "Button":
             bg = "#2563eb" if enabled else "#334155"
-            self.canvas.create_rectangle(x, y, x + w, y + h, fill=bg, outline="#60a5fa")
-            self.canvas.create_text(x + w // 2, y + h // 2, text=props.get("text", c["name"]),
-                                    fill="#ffffff", font=("Segoe UI", 10, "bold"))
+            canvas.create_rectangle(x, y, x + w, y + h, fill=bg, outline="#60a5fa")
+            canvas.create_text(x + w // 2, y + h // 2, text=props.get("text", c["name"]),
+                               fill="#ffffff", font=("Segoe UI", 10, "bold"))
         elif typ == "Entry":
-            self.canvas.create_rectangle(x, y, x + w, y + h, fill="#111827", outline="#475569")
-            self.canvas.create_text(x + 10, y + h // 2, text=props.get("text", c["name"]),
-                                    fill="#94a3b8", anchor="w")
+            canvas.create_rectangle(x, y, x + w, y + h, fill="#111827", outline="#475569")
+            canvas.create_text(x + 10, y + h // 2, text=props.get("text", c["name"]),
+                               fill="#94a3b8", anchor="w")
+        elif typ == "Checkbox":
+            box_size = max(12, min(18, h - 10))
+            box_y = y + (h - box_size) // 2
+            canvas.create_rectangle(x + 6, box_y, x + 6 + box_size, box_y + box_size,
+                                    fill="#2563eb" if props.get("checked") else "#111827",
+                                    outline="#60a5fa" if enabled else "#475569")
+            if props.get("checked"):
+                canvas.create_line(x + 9, box_y + box_size // 2,
+                                   x + 6 + box_size // 2, box_y + box_size - 4,
+                                   x + box_size + 3, box_y + 4, fill="white", width=2)
+            canvas.create_text(x + box_size + 14, y + h // 2,
+                               text=props.get("text", c["name"]), fill="#cbd5e1", anchor="w")
+        elif typ == "Combobox":
+            canvas.create_rectangle(x, y, x + w, y + h, fill="#111827",
+                                    outline="#475569" if enabled else "#334155")
+            canvas.create_text(x + 10, y + h // 2, text=props.get("text", "Select an option"),
+                               fill="#cbd5e1" if enabled else "#64748b", anchor="w")
+            canvas.create_polygon(x + w - 20, y + h // 2 - 3,
+                                  x + w - 10, y + h // 2 - 3,
+                                  x + w - 15, y + h // 2 + 3,
+                                  fill="#94a3b8", outline="")
+        elif typ == "Progressbar":
+            maximum = max(1, props.get("maximum", 100))
+            progress = max(0, min(1, props.get("value", 0) / maximum))
+            canvas.create_rectangle(x, y + h // 3, x + w, y + h * 2 // 3,
+                                    fill="#1e293b", outline="#475569")
+            canvas.create_rectangle(x + 1, y + h // 3 + 1,
+                                    x + 1 + int((w - 2) * progress), y + h * 2 // 3 - 1,
+                                    fill="#38bdf8", outline="")
+        elif typ == "Slider":
+            minimum = props.get("min", 0)
+            maximum = max(minimum + 1, props.get("max", 100))
+            value = max(minimum, min(maximum, props.get("value", minimum)))
+            ratio = (value - minimum) / (maximum - minimum)
+            track_y = y + h // 2
+            thumb_x = x + 10 + int(max(0, w - 20) * ratio)
+            canvas.create_line(x + 10, track_y, x + w - 10, track_y,
+                               fill="#475569", width=4)
+            canvas.create_line(x + 10, track_y, thumb_x, track_y,
+                               fill="#38bdf8", width=4)
+            canvas.create_oval(thumb_x - 7, track_y - 7, thumb_x + 7, track_y + 7,
+                               fill="#e0f2fe", outline="#38bdf8", width=2)
+        elif typ in ("Table", "Alarm Table"):
+            canvas.create_rectangle(x, y, x + w, y + h, fill="#111827", outline="#475569")
+            header_height = min(28, max(18, h // 4))
+            canvas.create_rectangle(x + 1, y + 1, x + w - 1, y + header_height,
+                                   fill="#1e3a5f", outline="")
+            columns = ("Alarm" if typ == "Alarm Table" else "Name",
+                       "Priority" if typ == "Alarm Table" else "Value")
+            canvas.create_text(x + 8, y + header_height // 2, text=columns[0],
+                               fill="#cbd5e1", anchor="w")
+            canvas.create_text(x + w // 2, y + header_height // 2, text=columns[1],
+                               fill="#cbd5e1", anchor="w")
+            if h > header_height + 12:
+                canvas.create_line(x, y + header_height + 1, x + w,
+                                   y + header_height + 1, fill="#334155")
+                canvas.create_text(x + 8, y + header_height + 14,
+                                   text=props.get("text", c["name"]),
+                                   fill="#94a3b8", anchor="w")
+        elif typ == "Listbox":
+            canvas.create_rectangle(x, y, x + w, y + h, fill="#111827", outline="#475569")
+            row_height = max(18, min(24, h // 4))
+            items = props.get("items", [props.get("text", c["name"]), "Item 2", "Item 3"])
+            for index, item in enumerate(items[:max(1, h // row_height)]):
+                item_y = y + index * row_height
+                if index == 0:
+                    canvas.create_rectangle(x + 1, item_y + 1, x + w - 1,
+                                            item_y + row_height, fill="#1d4ed8", outline="")
+                canvas.create_text(x + 8, item_y + row_height // 2, text=str(item),
+                                   fill="#f8fafc" if index == 0 else "#cbd5e1", anchor="w")
         elif typ in ("Indicator", "RGB Indicator"):
             color = props.get("on_color", "#22c55e") if props.get("state", True) else props.get("off_color", "#475569")
             r = min(w, h) // 3
             cx, cy = x + r + 6, y + h // 2
-            self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, fill=color, outline="#86efac" if props.get("state") else "#334155")
-            self.canvas.create_text(x + r * 2 + 12, cy, text=props.get("text", c["name"]),
-                                    fill="#cbd5e1", anchor="w", font=("Segoe UI", 9, "bold"))
+            canvas.create_oval(cx-r, cy-r, cx+r, cy+r, fill=color, outline="#86efac" if props.get("state") else "#334155")
+            canvas.create_text(x + r * 2 + 12, cy, text=props.get("text", c["name"]),
+                               fill="#cbd5e1", anchor="w", font=("Segoe UI", 9, "bold"))
         elif typ in ("Gauge", "Linear Gauge"):
-            self._render_gauge(x, y, w, h, c)
+            self._render_gauge(x, y, w, h, c, canvas=canvas)
         elif typ in ("Line Graph", "Cartesian Graph", "Trend"):
-            self._render_graph(x, y, w, h, c)
+            self._render_graph(x, y, w, h, c, canvas=canvas)
         elif typ in ("Motor", "Pump"):
             color = props.get("on_color", "#22c55e") if props.get("state") else "#475569"
             cx, cy = x + w // 2, y + h // 2
-            self.canvas.create_rectangle(x + 18, y + 28, x + w - 18, y + h - 28,
-                                         fill="#1e293b", outline=color, width=2)
-            self.canvas.create_oval(cx-28, cy-28, cx+28, cy+28, fill="#334155", outline=color, width=3)
-            self.canvas.create_line(cx-12, cy, cx+12, cy, fill=color, width=3)
-            self.canvas.create_text(cx, y+h-10, text=props.get("text", c["name"]),
-                                    fill="#cbd5e1", font=("Segoe UI", 9, "bold"))
+            canvas.create_rectangle(x + 18, y + 28, x + w - 18, y + h - 28,
+                                    fill="#1e293b", outline=color, width=2)
+            canvas.create_oval(cx-28, cy-28, cx+28, cy+28, fill="#334155", outline=color, width=3)
+            canvas.create_line(cx-12, cy, cx+12, cy, fill=color, width=3)
+            canvas.create_text(cx, y+h-10, text=props.get("text", c["name"]),
+                               fill="#cbd5e1", font=("Segoe UI", 9, "bold"))
         elif typ == "Tank":
             value = props.get("value", 50)
             level = max(0, min(100, value))
-            self.canvas.create_rectangle(x+20, y+18, x+w-20, y+h-18,
-                                         outline="#64748b", width=2)
+            canvas.create_rectangle(x+20, y+18, x+w-20, y+h-18,
+                                    outline="#64748b", width=2)
             liquid_h = int((h-36)*level/100)
-            self.canvas.create_rectangle(x+22, y+h-20-liquid_h, x+w-22, y+h-20,
-                                         fill="#0ea5e9", outline="")
-            self.canvas.create_text(x+w//2, y+h//2, text=f"{level}{props.get('unit', '%')}",
-                                    fill="#f8fafc", font=("Segoe UI", 16, "bold"))
-            self.canvas.create_text(x+w//2, y+h-8, text=props.get("text", c["name"]),
-                                    fill="#94a3b8", font=("Segoe UI", 8, "bold"))
+            canvas.create_rectangle(x+22, y+h-20-liquid_h, x+w-22, y+h-20,
+                                    fill="#0ea5e9", outline="")
+            canvas.create_text(x+w//2, y+h//2, text=f"{level}{props.get('unit', '%')}",
+                               fill="#f8fafc", font=("Segoe UI", 16, "bold"))
+            canvas.create_text(x+w//2, y+h-8, text=props.get("text", c["name"]),
+                               fill="#94a3b8", font=("Segoe UI", 8, "bold"))
+        elif typ == "Valve":
+            cx, cy = x + w // 2, y + h // 2
+            color = "#22c55e" if props.get("open") else "#f97316"
+            canvas.create_line(x + 4, cy, x + w - 4, cy, fill="#64748b", width=5)
+            canvas.create_polygon(cx - 18, cy - 18, cx, cy, cx - 18, cy + 18,
+                                  fill="#334155", outline=color, width=2)
+            canvas.create_polygon(cx + 18, cy - 18, cx, cy, cx + 18, cy + 18,
+                                  fill="#334155", outline=color, width=2)
+            canvas.create_line(cx, cy - 2, cx, y + 12, fill=color, width=3)
+            canvas.create_line(cx - 12, y + 12, cx + 12, y + 12, fill=color, width=3)
+            canvas.create_text(cx, y + h - 8, text=props.get("text", c["name"]),
+                               fill="#cbd5e1", font=("Segoe UI", 8))
+        elif typ == "Pipe":
+            cy = y + h // 2
+            canvas.create_line(x, cy - 5, x + w, cy - 5, fill="#64748b", width=3)
+            canvas.create_line(x, cy + 5, x + w, cy + 5, fill="#64748b", width=3)
+            canvas.create_line(x, cy, x + w, cy, fill="#38bdf8", width=4)
+            canvas.create_polygon(x + w - 12, cy - 6, x + w, cy, x + w - 12, cy + 6,
+                                  fill="#bae6fd", outline="")
+        elif typ == "Conveyor":
+            belt_y = y + h * 2 // 3
+            canvas.create_line(x + 12, belt_y, x + w - 12, belt_y,
+                               fill="#64748b", width=6)
+            canvas.create_oval(x + 5, belt_y - 7, x + 19, belt_y + 7,
+                               fill="#334155", outline="#94a3b8")
+            canvas.create_oval(x + w - 19, belt_y - 7, x + w - 5, belt_y + 7,
+                               fill="#334155", outline="#94a3b8")
+            canvas.create_rectangle(x + w // 2 - 12, y + 8, x + w // 2 + 12,
+                                    belt_y - 6, fill="#a16207", outline="#fbbf24")
+            canvas.create_text(x + w // 2, y + h - 5, text=props.get("text", c["name"]),
+                               fill="#94a3b8", font=("Segoe UI", 8))
+        elif typ == "Sensor":
+            cx, cy = x + w // 2, y + h // 2 - 5
+            color = "#22c55e" if props.get("state", True) else "#475569"
+            canvas.create_rectangle(cx - 14, cy - 12, cx + 14, cy + 12,
+                                    fill="#334155", outline=color, width=2)
+            canvas.create_arc(cx - 28, cy - 28, cx + 28, cy + 28,
+                              start=35, extent=110, style="arc", outline=color, width=2)
+            canvas.create_arc(cx - 40, cy - 40, cx + 40, cy + 40,
+                              start=35, extent=110, style="arc", outline=color, width=2)
+            canvas.create_text(cx, y + h - 5, text=props.get("text", c["name"]),
+                               fill="#cbd5e1", font=("Segoe UI", 8))
         elif typ == "Annunciator":
             bg = "#7c2d12" if props.get("active") else "#1e293b"
-            self.canvas.create_rectangle(x, y, x+w, y+h, fill=bg, outline="#fb923c", width=1)
-            self.canvas.create_oval(x+14, y+h//2-7, x+28, y+h//2+7,
-                                    fill="#f97316", outline="")
-            self.canvas.create_text(x+38, y+h//2, text=props.get("text", c["name"]),
-                                    fill="#fed7aa", anchor="w", font=("Segoe UI", 9, "bold"))
+            canvas.create_rectangle(x, y, x+w, y+h, fill=bg, outline="#fb923c", width=1)
+            canvas.create_oval(x+14, y+h//2-7, x+28, y+h//2+7,
+                               fill="#f97316", outline="")
+            canvas.create_text(x+38, y+h//2, text=props.get("text", c["name"]),
+                               fill="#fed7aa", anchor="w", font=("Segoe UI", 9, "bold"))
         else:
-            self.canvas.create_rectangle(x, y, x+w, y+h, fill="#1e293b", outline="#475569")
-            self.canvas.create_text(x+w//2, y+h//2, text=props.get("text", c["name"]),
-                                    fill="#94a3b8", font=("Segoe UI", 9))
+            canvas.create_rectangle(x, y, x+w, y+h, fill="#1e293b", outline="#475569")
+            canvas.create_text(x+w//2, y+h//2, text=props.get("text", c["name"]),
+                               fill="#94a3b8", font=("Segoe UI", 9))
 
         if selected:
-            self.canvas.create_rectangle(x-3, y-3, x+w+3, y+h+3, outline="#60a5fa",
-                                         width=2, dash=(4, 3))
+            canvas.create_rectangle(x-3, y-3, x+w+3, y+h+3, outline="#60a5fa",
+                                    width=2, dash=(4, 3))
             for rx, ry in ((x-5,y-5),(x+w+5,y-5),(x-5,y+h+5),(x+w+5,y+h+5)):
-                self.canvas.create_rectangle(rx-4, ry-4, rx+4, ry+4,
-                                             fill="#60a5fa", outline="#eff6ff")
+                canvas.create_rectangle(rx-4, ry-4, rx+4, ry+4,
+                                        fill="#60a5fa", outline="#eff6ff")
 
-    def _render_gauge(self, x: int, y: int, w: int, h: int, c: dict) -> None:
+    def _render_gauge(
+        self, x: int, y: int, w: int, h: int, c: dict, canvas: tk.Canvas | None = None,
+    ) -> None:
+        canvas = canvas if canvas is not None else self.canvas
         props = c["props"]
         cx, cy = x + w // 2, y + h // 2 + 12
         r = min(w, h) // 2 - 25
         value = props.get("value", 50)
-        self.canvas.create_oval(cx-r, cy-r, cx+r, cy+r, outline="#334155", width=12)
+        canvas.create_oval(cx-r, cy-r, cx+r, cy+r, outline="#334155", width=12)
         import math
         start = 225
         extent = -270 * max(0, min(100, value)) / 100
         color = "#22c55e" if value < 70 else "#f97316" if value < 85 else "#ef4444"
-        self.canvas.create_arc(cx-r, cy-r, cx+r, cy+r, start=start, extent=extent,
-                               style="arc", outline=color, width=12)
+        canvas.create_arc(cx-r, cy-r, cx+r, cy+r, start=start, extent=extent,
+                          style="arc", outline=color, width=12)
         angle = math.radians(start + extent)
         px = cx + r * 0.78 * math.cos(angle)
         py = cy - r * 0.78 * math.sin(angle)
-        self.canvas.create_line(cx, cy, px, py, fill="#f8fafc", width=3)
-        self.canvas.create_oval(cx-5, cy-5, cx+5, cy+5, fill="#f8fafc", outline="")
-        self.canvas.create_text(cx, y+h-38, text=str(value)+props.get("unit", ""),
-                                fill="#f8fafc", font=("Segoe UI", 18, "bold"))
-        self.canvas.create_text(cx, y+16, text=props.get("text", c["name"]),
-                                fill="#94a3b8", font=("Segoe UI", 9, "bold"))
+        canvas.create_line(cx, cy, px, py, fill="#f8fafc", width=3)
+        canvas.create_oval(cx-5, cy-5, cx+5, cy+5, fill="#f8fafc", outline="")
+        canvas.create_text(cx, y+h-38, text=str(value)+props.get("unit", ""),
+                           fill="#f8fafc", font=("Segoe UI", 18, "bold"))
+        canvas.create_text(cx, y+16, text=props.get("text", c["name"]),
+                           fill="#94a3b8", font=("Segoe UI", 9, "bold"))
 
-    def _render_graph(self, x: int, y: int, w: int, h: int, c: dict) -> None:
+    def _render_graph(
+        self, x: int, y: int, w: int, h: int, c: dict, canvas: tk.Canvas | None = None,
+    ) -> None:
+        canvas = canvas if canvas is not None else self.canvas
         props = c["props"]
-        self.canvas.create_rectangle(x+8, y+8, x+w-8, y+h-8, fill="#111827", outline="#334155")
+        canvas.create_rectangle(x+8, y+8, x+w-8, y+h-8, fill="#111827", outline="#334155")
         gx, gy, gw, gh = x+32, y+28, w-48, h-52
         for i in range(4):
             yy = gy + i * gh // 3
-            self.canvas.create_line(gx, yy, gx+gw, yy, fill="#1e293b")
+            canvas.create_line(gx, yy, gx+gw, yy, fill="#1e293b")
         points = []
         values = [54,58,52,64,62,68,66,73,70,76,71,74]
         for i, value in enumerate(values):
             px = gx + i * gw // (len(values)-1)
             py = gy + gh - int((value-40)/40*gh)
             points.extend((px, py))
-        self.canvas.create_line(points, fill="#38bdf8", width=2, smooth=True)
-        self.canvas.create_text(x+16, y+16, text=props.get("text", c["name"]),
-                                fill="#94a3b8", anchor="w", font=("Segoe UI", 8, "bold"))
+        canvas.create_line(points, fill="#38bdf8", width=2, smooth=True)
+        canvas.create_text(x+16, y+16, text=props.get("text", c["name"]),
+                           fill="#94a3b8", anchor="w", font=("Segoe UI", 8, "bold"))
 
     def _canvas_click(self, event: tk.Event) -> None:
         cw = self.canvas.winfo_width()
@@ -947,49 +1090,84 @@ class DesignerWindow(tk.Tk):
         if errors:
             messagebox.showerror("Project validation failed", "\n".join(errors))
             return
+        from core.runtime_exporter import build_runtime_screens
+
         preview = tk.Toplevel(self)
         preview.title(f"{self.project.name} — Runtime Preview")
         preview.geometry(f"{self.project.width}x{self.project.height}")
         preview.configure(bg="#0d1524")
+        navigation = tk.Frame(preview, bg="#0d1524")
+        navigation.pack(fill="x")
         canvas = tk.Canvas(preview, bg="#0d1524", highlightthickness=0)
         canvas.pack(fill="both", expand=True)
-        for c in self.project.components:
-            if not c["props"].get("visible", True):
-                continue
-            x, y, w, h = c["x"], c["y"], c["w"], c["h"]
-            p = c["props"]
-            typ = c["type"]
-            if typ == "Gauge":
-                canvas.create_oval(x+20,y+20,x+w-20,y+h-20,outline="#334155",width=10)
-                canvas.create_text(x+w//2,y+h//2,text=str(p.get("value",50))+p.get("unit",""),fill="white",font=("Segoe UI",18,"bold"))
-            elif typ in ("Motor","Pump"):
-                canvas.create_oval(x+w//2-28,y+h//2-28,x+w//2+28,y+h//2+28,fill="#334155",outline=p.get("on_color","#22c55e"),width=3)
-                canvas.create_text(x+w//2,y+h-10,text=p.get("text",c["name"]),fill="#cbd5e1")
-            elif typ == "Tank":
-                canvas.create_rectangle(x+20,y+18,x+w-20,y+h-18,outline="#64748b",width=2)
-                level=p.get("value",50)
-                lh=int((h-36)*level/100)
-                canvas.create_rectangle(x+22,y+h-20-lh,x+w-22,y+h-20,fill="#0ea5e9",outline="")
-                canvas.create_text(x+w//2,y+h//2,text=f"{level}{p.get('unit','%')}",fill="white",font=("Segoe UI",16,"bold"))
-            elif typ in ("Line Graph","Cartesian Graph","Trend"):
-                canvas.create_rectangle(x+8,y+8,x+w-8,y+h-8,fill="#111827",outline="#334155")
-                canvas.create_text(x+16,y+16,text=p.get("text",c["name"]),fill="#94a3b8",anchor="w")
-            elif typ == "Button":
-                canvas.create_rectangle(x,y,x+w,y+h,fill="#2563eb",outline="#60a5fa")
-                canvas.create_text(x+w//2,y+h//2,text=p.get("text",c["name"]),fill="white")
-            elif typ == "Indicator":
-                r=min(w,h)//3
-                cx=x+r+6
-                cy=y+h//2
-                canvas.create_oval(cx-r,cy-r,cx+r,cy+r,fill=p.get("on_color","#22c55e") if p.get("state") else p.get("off_color","#475569"))
-                canvas.create_text(cx+r+12,cy,text=p.get("text",c["name"]),fill="#cbd5e1",anchor="w")
-            elif typ == "Annunciator":
-                canvas.create_rectangle(x,y,x+w,y+h,fill="#7c2d12",outline="#fb923c")
-                canvas.create_text(x+38,y+h//2,text=p.get("text",c["name"]),fill="#fed7aa",anchor="w")
-            elif typ == "Label":
-                canvas.create_text(x+8,y+h//2,text=p.get("text",c["name"]),fill=p.get("text_color","#cbd5e1"),anchor="w")
-            else:
-                canvas.create_rectangle(x,y,x+w,y+h,fill=p.get("bg","#1e293b"),outline=p.get("outline","#334155"))
+
+        screens = build_runtime_screens(self.project)
+        screens_by_id = {screen["screen_id"]: screen for screen in screens}
+        screen_selection: dict[str | None, str] = {}
+
+        def selected_path() -> list[str]:
+            roots = [screen for screen in screens if screen["parent_id"] is None]
+            if not roots:
+                return []
+            root_ids = [screen["screen_id"] for screen in roots]
+            selected = screen_selection.get(None)
+            if selected not in root_ids:
+                selected = root_ids[0]
+                screen_selection[None] = selected
+            path = [selected]
+            while True:
+                children = [screen for screen in screens if screen["parent_id"] == path[-1]]
+                selected = screen_selection.get(path[-1])
+                if selected not in {screen["screen_id"] for screen in children}:
+                    break
+                path.append(selected)
+            return path
+
+        def render_navigation() -> None:
+            for child in navigation.winfo_children():
+                child.destroy()
+            path = selected_path()
+            parent_id = None
+            for depth in range(len(path) + 1):
+                children = [screen for screen in screens if screen["parent_id"] == parent_id]
+                if not children:
+                    break
+                row = tk.Frame(navigation, bg="#0d1524")
+                row.pack(fill="x")
+                selected_id = path[depth] if depth < len(path) else None
+                for screen in children:
+                    selected = screen["screen_id"] == selected_id
+                    tk.Button(
+                        row,
+                        text=screen["name"],
+                        bg="#334155" if selected else "#1f2937",
+                        fg="#f8fafc" if selected else "#94a3b8",
+                        relief="flat",
+                        command=lambda screen_id=screen["screen_id"]: show_screen(screen_id),
+                    ).pack(side="left")
+                if selected_id is None:
+                    break
+                parent_id = selected_id
+
+        def show_screen(screen_id: str) -> None:
+            screen = screens_by_id.get(screen_id)
+            if screen is None:
+                return
+            screen_selection[screen["parent_id"]] = screen_id
+            render_navigation()
+            path = selected_path()
+            if not path:
+                return
+            canvas.delete("all")
+            for component in screens_by_id[path[-1]]["components"]:
+                if component["props"].get("visible", True):
+                    self._render_component(
+                        component, 0, 0, canvas=canvas, zoom=1, preview=True,
+                    )
+
+        roots = [screen for screen in screens if screen["parent_id"] is None]
+        if roots:
+            show_screen(roots[0]["screen_id"])
         self.log_status("Runtime preview opened")
 
     def validate_project(self) -> None:

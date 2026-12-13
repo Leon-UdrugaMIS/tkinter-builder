@@ -576,6 +576,116 @@ class ProjectTests(unittest.TestCase):
         FakeButton.instances[1].kwargs["command"]()
         self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY"])
 
+    def test_runtime_preview_renders_only_the_selected_screen(self):
+        project = Project()
+        home = {
+            "id": "home-label", "type": "Label", "name": "Home",
+            "x": 0, "y": 0, "w": 100, "h": 30,
+            "props": {"text": "HOME ONLY", "visible": True},
+        }
+        alarm = {
+            "id": "alarm-label", "type": "Label", "name": "Alarms",
+            "x": 0, "y": 0, "w": 100, "h": 30,
+            "props": {"text": "ALARM ONLY", "visible": True},
+        }
+        project.components = [home, alarm]
+        project.screens = [
+            {"screen_id": "home", "name": "Home", "parent_id": None,
+             "components": ["home-label"]},
+            {"screen_id": "alarms", "name": "Alarms", "parent_id": "home",
+             "components": ["alarm-label"]},
+        ]
+
+        class FakeWidget:
+            def __init__(self, parent=None, **kwargs):
+                self.parent = parent
+                self.kwargs = kwargs
+                self.children = []
+                if isinstance(parent, FakeWidget):
+                    parent.children.append(self)
+            def pack(self, **kwargs): pass
+            def destroy(self):
+                if self.parent and self in self.parent.children:
+                    self.parent.children.remove(self)
+            def winfo_children(self): return self.children
+
+        class FakeToplevel(FakeWidget):
+            def title(self, value): pass
+            def geometry(self, value): pass
+            def configure(self, **kwargs): pass
+
+        class FakeCanvas(FakeWidget):
+            instance = None
+            def __init__(self, parent, **kwargs):
+                super().__init__(parent, **kwargs)
+                self.texts = []
+                type(self).instance = self
+            def delete(self, tag): self.texts.clear()
+            def create_text(self, *args, **kwargs): self.texts.append(kwargs.get("text"))
+            def __getattr__(self, name):
+                if name.startswith("create_"):
+                    return lambda *args, **kwargs: None
+                raise AttributeError(name)
+
+        class FakeButton(FakeWidget):
+            instances = []
+            def __init__(self, parent, **kwargs):
+                super().__init__(parent, **kwargs)
+                self.instances.append(self)
+
+        window = DesignerWindow.__new__(DesignerWindow)
+        window.project = project
+        window.log_status = lambda message: None
+        with (
+            patch("runtime.runtime_engine.RuntimeEngine") as runtime_engine,
+            patch("designer.designer_window.tk.Toplevel", FakeToplevel),
+            patch("designer.designer_window.tk.Frame", FakeWidget),
+            patch("designer.designer_window.tk.Canvas", FakeCanvas),
+            patch("designer.designer_window.tk.Button", FakeButton),
+        ):
+            runtime_engine.return_value.start.return_value = []
+            window.preview_project()
+            self.assertEqual(FakeCanvas.instance.texts, ["HOME ONLY"])
+            FakeButton.instances[1].kwargs["command"]()
+            self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY"])
+
+    def test_palette_components_have_distinct_canvas_previews(self):
+        class FakeCanvas:
+            def __init__(self):
+                self.calls = []
+            def __getattr__(self, name):
+                if name.startswith("create_"):
+                    return lambda *args, **kwargs: self.calls.append(name)
+                raise AttributeError(name)
+
+        expected_primitive = {
+            "Checkbox": "create_line",
+            "Combobox": "create_polygon",
+            "Progressbar": "create_rectangle",
+            "Slider": "create_line",
+            "Notebook": "create_line",
+            "Scrollable Frame": "create_line",
+            "Table": "create_text",
+            "Listbox": "create_text",
+            "Valve": "create_polygon",
+            "Pipe": "create_line",
+            "Conveyor": "create_oval",
+            "Sensor": "create_arc",
+        }
+        window = DesignerWindow.__new__(DesignerWindow)
+        window.zoom = 1
+        window.selected_id = None
+        for component_type, primitive in expected_primitive.items():
+            with self.subTest(component_type=component_type):
+                canvas = FakeCanvas()
+                component = standard_component_registry().create(
+                    component_type, f"test-{component_type}",
+                )
+                if component_type == "Checkbox":
+                    component["props"]["checked"] = True
+                window._render_component(component, 0, 0, canvas=canvas)
+                self.assertIn(primitive, canvas.calls)
+
     def test_binding_assignment_shape_persists(self):
         project = Project()
         project.bindings.append({
