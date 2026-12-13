@@ -14,6 +14,7 @@ from automation.condition_evaluator import evaluate
 from security.authentication_engine import AuthenticationEngine
 from core.project_migrations import migrate_project
 from core.runtime_exporter import render_runtime, export_runtime
+from core.runtime_exporter import build_runtime_screens
 from data.data_binding import Binding, DataBindingEngine
 from automation.workflow_engine import Workflow, WorkflowEngine
 from diagnostics.diagnostics_engine import DiagnosticsEngine
@@ -60,6 +61,8 @@ from components.component_events import ComponentEvent
 from core.cli import run as run_cli
 from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import patch
 from core.checksum import file_checksum, write_checksum_manifest, verify_checksum_manifest
 from core.backup_restore import create_backup, restore_backup
 from core.deployment import DeploymentManager
@@ -106,6 +109,33 @@ class ProjectTests(unittest.TestCase):
         project.components = [None]
         self.assertIn("Component 1 must be an object", validate_project(project))
 
+    def test_project_validator_checks_screen_names_and_membership(self):
+        project = Project()
+        project.screens = [
+            {"name": "Overview", "components": ["missing-component"]},
+            {"name": "Overview", "components": [project.components[0]["id"]]},
+        ]
+        errors = validate_project(project)
+        self.assertIn("Duplicate screen name: Overview", errors)
+        self.assertIn(
+            "Screen Overview references unknown component: missing-component",
+            errors,
+        )
+
+    def test_project_validator_handles_malformed_screens(self):
+        project = Project()
+        project.screens = None
+        report = verify_project(project)
+        self.assertFalse(report["valid"])
+        self.assertIn("Screens must be a list", report["errors"])
+        self.assertEqual(report["screen_count"], 0)
+
+        project.screens = [{"name": "Broken", "components": "not-a-list"}]
+        self.assertIn(
+            "Screen Broken components must be a list",
+            validate_project(project),
+        )
+
     def test_cli_package_and_verify(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -121,6 +151,65 @@ class ProjectTests(unittest.TestCase):
                                           str(root / "package.tar.gz")]), 0)
             compile(runtime.read_text(encoding="utf-8"), str(runtime), "exec")
             self.assertTrue((root / "package.tar.gz").is_file())
+
+    def test_runtime_export_preserves_screen_membership_and_switching(self):
+        project = Project()
+        home = {
+            "id": "home-label", "type": "Label", "name": "Home",
+            "x": 0, "y": 0, "w": 100, "h": 30,
+            "props": {"text": "HOME ONLY", "visible": True},
+        }
+        alarm = {
+            "id": "alarm-label", "type": "Label", "name": "Alarms",
+            "x": 0, "y": 0, "w": 100, "h": 30,
+            "props": {"text": "ALARM ONLY", "visible": True},
+        }
+        project.components = [home, alarm]
+        project.screens = [
+            {"name": "Home", "components": [home]},
+            {"name": "Alarms", "components": ["alarm-label"]},
+        ]
+        screens = build_runtime_screens(project)
+        self.assertEqual([[component["id"] for component in screen["components"]]
+                          for screen in screens], [["home-label"], ["alarm-label"]])
+
+        class FakeRoot:
+            def title(self, value): pass
+            def geometry(self, value): pass
+            def configure(self, **kwargs): pass
+
+        class FakeWidget:
+            def __init__(self, parent, **kwargs):
+                self.kwargs = kwargs
+            def pack(self, **kwargs): pass
+
+        class FakeButton(FakeWidget):
+            instances = []
+            def __init__(self, parent, **kwargs):
+                super().__init__(parent, **kwargs)
+                self.instances.append(self)
+
+        class FakeCanvas(FakeWidget):
+            instance = None
+            def __init__(self, parent, **kwargs):
+                super().__init__(parent, **kwargs)
+                self.texts = []
+                type(self).instance = self
+            def delete(self, tag): self.texts.clear()
+            def create_text(self, *args, **kwargs): self.texts.append(kwargs.get("text"))
+            def create_rectangle(self, *args, **kwargs): pass
+            def create_oval(self, *args, **kwargs): pass
+
+        tkinter_stub = SimpleNamespace(
+            Tk=FakeRoot, Frame=FakeWidget, Button=FakeButton, Canvas=FakeCanvas,
+        )
+        namespace = {"__name__": "generated_runtime_test"}
+        with patch.dict("sys.modules", {"tkinter": tkinter_stub}):
+            exec(compile(render_runtime(project), "<generated-runtime>", "exec"), namespace)
+            app = namespace["ExportedApp"]()
+        self.assertEqual(FakeCanvas.instance.texts, ["HOME ONLY"])
+        FakeButton.instances[1].kwargs["command"]()
+        self.assertEqual(FakeCanvas.instance.texts, ["ALARM ONLY"])
 
     def test_binding_assignment_shape_persists(self):
         project = Project()
@@ -186,11 +275,27 @@ class ProjectTests(unittest.TestCase):
     def test_deployment_archive_contains_project(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            unrelated = root / ".release-package"
+            unrelated.mkdir()
+            marker = unrelated / "keep.txt"
+            marker.write_text("do not remove", encoding="utf-8")
             archive = create_deployment_archive(Project(), root / "release.tar.gz")
             self.assertTrue(archive.is_file())
+            self.assertEqual(marker.read_text(encoding="utf-8"), "do not remove")
+            self.assertEqual(list(root.glob(".release-package-*")), [])
             with tarfile.open(archive, "r:gz") as tar:
                 names = tar.getnames()
                 self.assertTrue(any(name.endswith("project.tksp") for name in names))
+
+    def test_failed_archive_build_preserves_existing_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "release.tar.gz"
+            archive.write_bytes(b"previous archive")
+            with patch("core.project_packager.package_project", side_effect=OSError("build failed")):
+                with self.assertRaisesRegex(OSError, "build failed"):
+                    create_deployment_archive(Project(), archive)
+            self.assertEqual(archive.read_bytes(), b"previous archive")
+            self.assertEqual(list(Path(directory).glob(".release-package-*")), [])
 
     def test_layout_profile_resolution(self):
         config = LayoutConfig(minimum_width=100, minimum_height=50)
@@ -243,6 +348,63 @@ class ProjectTests(unittest.TestCase):
             (root / "project.txt").write_text("changed", encoding="utf-8")
             self.assertTrue(verify_checksum_manifest(root))
 
+    def test_checksum_manifest_rejects_unsafe_paths_and_invalid_shapes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "package"
+            root.mkdir()
+            outside = Path(directory) / "outside.txt"
+            outside.write_text("outside package", encoding="utf-8")
+            (root / "checksums.json").write_text(
+                json.dumps({"../outside.txt": file_checksum(outside)}),
+                encoding="utf-8",
+            )
+            self.assertIn("Unsafe checksum path: ../outside.txt",
+                          verify_checksum_manifest(root))
+
+            (root / "checksums.json").write_text("[]", encoding="utf-8")
+            self.assertEqual(
+                verify_checksum_manifest(root),
+                ["Invalid checksums.json: expected an object"],
+            )
+
+    def test_checksum_manifest_requires_all_files_and_valid_digests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "project.txt").write_text("test", encoding="utf-8")
+            write_checksum_manifest(root)
+            (root / "unlisted.txt").write_text("extra", encoding="utf-8")
+            self.assertIn(
+                "Missing checksum entry: unlisted.txt",
+                verify_checksum_manifest(root),
+            )
+
+            (root / "checksums.json").write_text(
+                json.dumps({"project.txt": "not-a-sha256"}),
+                encoding="utf-8",
+            )
+            errors = verify_checksum_manifest(root)
+            self.assertIn("Invalid checksum value: project.txt", errors)
+            self.assertIn("Missing checksum entry: unlisted.txt", errors)
+
+    def test_checksum_manifest_rejects_symlinked_package_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "package"
+            root.mkdir()
+            outside = Path(directory) / "outside.txt"
+            outside.write_text("outside package", encoding="utf-8")
+            (root / "linked.txt").symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "Package contains a symlink"):
+                write_checksum_manifest(root)
+
+            (root / "checksums.json").write_text(
+                json.dumps({"linked.txt": file_checksum(outside)}),
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "Unsafe checksum path: linked.txt",
+                verify_checksum_manifest(root),
+            )
+
     def test_backup_restore_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -261,8 +423,39 @@ class ProjectTests(unittest.TestCase):
             package_project(project, package)
             manager = DeploymentManager()
             self.assertEqual(manager.validate(package), [])
-            staged = manager.stage(package, root / "staged")
+            staged = root / "staged"
+            staged.mkdir()
+            (staged / "old-file.txt").write_text("old deployment", encoding="utf-8")
+            manager.stage(package, staged)
             self.assertTrue((staged / "project.tksp").is_file())
+            self.assertFalse((staged / "old-file.txt").exists())
+
+    def test_deployment_staging_rejects_source_overlap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "release"
+            package_project(Project(), package)
+            manager = DeploymentManager()
+            for destination in (package, root, package / "nested-stage"):
+                with self.subTest(destination=destination):
+                    with self.assertRaisesRegex(ValueError, "must not contain one another"):
+                        manager.stage(package, destination)
+            self.assertTrue((package / "project.tksp").is_file())
+
+    def test_failed_stage_copy_preserves_existing_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "release"
+            package_project(Project(), package)
+            destination = root / "staged"
+            destination.mkdir()
+            marker = destination / "keep.txt"
+            marker.write_text("existing stage", encoding="utf-8")
+            manager = DeploymentManager()
+            with patch("core.deployment.shutil.copytree", side_effect=OSError("copy failed")):
+                with self.assertRaisesRegex(OSError, "copy failed"):
+                    manager.stage(package, destination)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "existing stage")
 
     def test_test_engine_report(self):
         engine = TestEngine()

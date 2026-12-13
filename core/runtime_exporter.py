@@ -8,9 +8,41 @@ from pathlib import Path
 from core.project import Project
 
 
+def build_runtime_screens(project: Project) -> list[dict[str, object]]:
+    """Resolve each screen's component references to canonical project components."""
+    components = {
+        component.get("id"): component
+        for component in project.components
+        if isinstance(component, dict) and isinstance(component.get("id"), str)
+    }
+    screens = getattr(project, "screens", None)
+    if not isinstance(screens, list) or not screens:
+        return [{"name": "Main Screen", "components": list(components.values())}]
+
+    result = []
+    for index, screen in enumerate(screens, start=1):
+        if not isinstance(screen, dict):
+            continue
+        name = screen.get("name")
+        name = name if isinstance(name, str) and name.strip() else f"Screen {index}"
+        members = screen.get("components", [])
+        if not isinstance(members, list):
+            members = []
+        resolved = []
+        for member in members:
+            component_id = member.get("id") if isinstance(member, dict) else member
+            component = components.get(component_id) if isinstance(component_id, str) else None
+            if component is not None and component not in resolved:
+                resolved.append(component)
+        result.append({"name": name, "components": resolved})
+
+    return result or [{"name": "Main Screen", "components": list(components.values())}]
+
+
 def render_runtime(project: Project) -> str:
-    components = json.dumps(project.components)
+    screens = json.dumps(json.dumps(build_runtime_screens(project)))
     return f'''import tkinter as tk
+import json
 
 
 class ExportedApp(tk.Tk):
@@ -19,9 +51,30 @@ class ExportedApp(tk.Tk):
         self.title({json.dumps(project.name)})
         self.geometry("{project.width}x{project.height}")
         self.configure(bg="#0d1524")
-        canvas = tk.Canvas(self, bg="#0d1524", highlightthickness=0)
-        canvas.pack(fill="both", expand=True)
-        components = {components}
+        self.screen_data = json.loads({screens})
+        self.active_screen = 0
+        navigation = tk.Frame(self, bg="#0d1524")
+        navigation.pack(fill="x")
+        for index, screen in enumerate(self.screen_data):
+            button = tk.Button(
+                navigation,
+                text=screen["name"],
+                command=lambda selected=index: self.show_screen(selected),
+            )
+            button.pack(side="left")
+        self.canvas = tk.Canvas(self, bg="#0d1524", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.show_screen(0)
+
+    def show_screen(self, index):
+        if not 0 <= index < len(self.screen_data):
+            return
+        self.active_screen = index
+        self.canvas.delete("all")
+        self.draw_components(self.screen_data[index]["components"])
+
+    def draw_components(self, components):
+        canvas = self.canvas
         for component in components:
             if not component["props"].get("visible", True):
                 continue

@@ -313,6 +313,17 @@ print([screen["name"] for screen in project.screens])
 
 Removing a screen is only allowed while at least one screen remains.
 
+Each screen stores the IDs of its member components. A component belongs only
+to the screens that list it; the designer's **+** tab creates a new, empty
+screen. Runtime exports preserve these memberships and add navigation buttons
+so operators can switch between exported screens. Legacy projects that stored
+whole component records in a screen are resolved by ID to the current project
+components.
+
+This screen navigation is a presentation feature, not multi-monitor
+distribution. It does not configure station-specific permissions, synchronize
+state between windows, or implement a display wall.
+
 ---
 
 ## 6. Components
@@ -1148,8 +1159,9 @@ python3 studio_cli.py inspect templates/industrial_hmi.tksp
 `validate` exits with status `0` for a valid project, `1` when project
 validation finds errors, and `2` when the project cannot be loaded. JSON mode
 prints the validation report to standard output. The current validator checks
-project name, canvas size, component IDs and component geometry; passing it
-does not certify bindings, workflow logic, hardware communications or safety.
+project name, canvas size, component IDs and geometry, screen names and screen
+component references; passing it does not certify bindings, workflow logic,
+hardware communications or safety.
 
 Export or package a project:
 
@@ -1208,6 +1220,10 @@ from core.project_packager import create_deployment_archive
 create_deployment_archive(project, "dist/industrial-hmi.tar.gz")
 ```
 
+Archive creation uses a temporary staging directory next to the destination.
+It replaces an existing archive only after the new archive is complete, and
+does not remove similarly named directories or files.
+
 ### Validate package
 
 ```python
@@ -1223,6 +1239,16 @@ else:
 ```
 
 A checksum mismatch or missing export must block deployment.
+
+Package verification rejects unsafe manifest paths, symlinked package files,
+invalid SHA-256 values and payload files omitted from the checksum list.
+Checksums detect file changes relative to the included manifest; because the
+manifest is not digitally signed, they do not prove who produced the package
+or prevent a malicious party from replacing both files and checksums.
+
+Staging requires source and destination directories to be separate. It builds
+the replacement beside the destination and only swaps it into place after
+copying succeeds, preserving any existing stage if preparation fails.
 
 ---
 
